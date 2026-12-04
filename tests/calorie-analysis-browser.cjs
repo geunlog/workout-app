@@ -130,6 +130,20 @@ async function syntheticPreview(browser, origin, width) {
     await retro.screenshot({path:out+'/calorie-retro-confirm-'+width+'.png'});
     await retro.getByRole('button',{name:'취소'}).click();
 
+    if(width===390){
+      // A stale editor must not silently overwrite the settings saved from another tab.
+      const second=await context.newPage();
+      await second.clock.setFixedTime(clock);
+      await second.goto(origin);
+      await second.locator('#btnSettings').click();
+      await setGoal(second,'2026-12-15','2700','2300');
+      await assertText(second.locator('#calorieGoalStatus'),'칼로리 목표를 저장했어요');
+      const twoTabs=await read(page,key);
+      await setGoal(page,'2026-12-16','2500','2100');
+      await assertText(page.locator('#calorieGoalStatus'),'다른 화면에서 칼로리 설정이 바뀌었어요');
+      assert.equal(await read(page,key),twoTabs);
+      await second.close();
+    }
     await page.locator('#btnSettingsBack').click();
     await body(page);
     await day(page,'2026-12-03');
@@ -149,6 +163,18 @@ async function syntheticPreview(browser, origin, width) {
     await meal.getByRole('button',{name:'저장'}).click();
     await assertText(page.locator('.body-calorie-day'),'차이 기반 추정값 3225 kcal');
     await page.locator('.body-month-panel').screenshot({path:out+'/calorie-after-calendar-'+width+'.png'});
+    if(width===390){
+      // Later changes to actual workout records override the prior auto classification.
+      const raw=await read(page,logKey);
+      await page.evaluate(key=>localStorage.removeItem(key),logKey);
+      assert.equal(getDay(await snapshot(page),'2026-12-03').dayTypeSource,'no_workout_record');
+      await page.evaluate(({key,raw})=>localStorage.setItem(key,raw),{key:logKey,raw});
+      assert.equal(getDay(await snapshot(page),'2026-12-03').dayTypeSource,'completed_workout');
+      await day(page,'2026-12-04');
+      await page.locator('.body-calorie-day summary').click();
+      await page.locator('[data-calorie-day]').selectOption('rest');
+      await assertText(page.locator('.body-calorie-day'),'휴식일 · 수동 지정');
+    }
     const beforeExportOverlay = await read(page,overlayKey);
     assert.equal(JSON.parse(beforeExportOverlay).previousDayMeals['2026-12-04'].kcalAbs,300);
 
@@ -186,7 +212,7 @@ async function syntheticPreview(browser, origin, width) {
     // Actual download data, then restore against an empty calorie store plus local body keys.
     const full = await page.evaluate(()=>calorieTests.allProfilesSnapshot());
     const single = await page.evaluate(()=>calorieTests.transferSnapshot());
-    assert.equal(single.calorieGoals.goals.length,2);
+    assert.equal(single.calorieGoals.goals.length,width===390?3:2);
     assert.equal(full.bodyMeasurements.previousDayMeals['2026-12-04'].kcalAbs,300);
     const beforeFailure = await page.evaluate(()=>Object.fromEntries(Object.entries(localStorage)));
     const failed = await page.evaluate(async ({key,full})=>{
@@ -204,6 +230,48 @@ async function syntheticPreview(browser, origin, width) {
     await page.evaluate(data=>calorieTests.importTransfer(data),legacyBackup);
     assert.deepEqual(JSON.parse(await read(page,key)).goals,full.calorieGoals.goals);
     assert.equal(await read(page,overlayKey),beforeExportOverlay);
+    if(width===390){
+      const conflict=structuredClone(full);
+      conflict.calorieGoals.goals[0].training++;
+      const beforeConflict=await page.evaluate(()=>Object.fromEntries(Object.entries(localStorage)));
+      const clash=await page.evaluate(async backup=>{
+        try { await calorieTests.importTransfer(backup);return ''; }catch(error){return error.message;}
+      },conflict);
+      assert.match(clash,/칼로리 목표가 현재 이력과 달라요/);
+      assert.deepEqual(await page.evaluate(()=>Object.fromEntries(Object.entries(localStorage))),beforeConflict);
+      // Test restore into a fresh origin, then rename/delete the restored plan through the UI.
+      const cleanContext=await browser.newContext({serviceWorkers:'block',timezoneId:'Asia/Seoul'});
+      await cleanContext.route('**/*', route=>{
+        const url=new URL(route.request().url());
+        if(!url.href.startsWith(origin+'/'))return route.abort();
+        if(url.pathname==='/app.js'){url.searchParams.set('test','1');return route.continue({url:url.href});}
+        return route.continue();
+      });
+      try {
+        const clean=await cleanContext.newPage();
+        await clean.clock.setFixedTime(clock);
+        await clean.goto(origin);
+        const restored=await clean.evaluate(backup=>calorieTests.importTransfer(backup),full);
+        await clean.locator('#btnSettings').click();
+        const select=name=>clean.locator('.profile-select').filter({hasText:name});
+        await select(restored[0]).click();
+        assert.equal(getDay(await snapshot(clean),'2026-12-04').dayTypeSource,'manual');
+        assert.equal(getDay(await snapshot(clean),'2026-12-03').calorieEstimateKcal,3225);
+        await clean.locator('#btnShowRenameProfile').click();
+        await clean.locator('#renameProfileName').fill('검증용 이름 변경');
+        await clean.locator('#btnRenameProfile').click();
+        await clean.getByRole('button',{name:/검증용 이름 변경.*사용 중/}).waitFor();
+        assert.equal(getDay(await snapshot(clean),'2026-12-04').dayTypeSource,'manual');
+        await select(restored[1]).click();
+        assert.equal(getDay(await snapshot(clean),'2026-12-04').dayTypeSource,'no_workout_record');
+        await clean.locator('.btn-hist-del[data-name="검증용 이름 변경"]').click();
+        await clean.getByRole('dialog',{name:'플랜 삭제'}).getByRole('button',{name:'플랜 삭제'}).click();
+        await clean.locator('.btn-hist-del[data-name="검증용 이름 변경"]').waitFor({state:'detached'});
+        assert(!JSON.parse(await read(clean,key)).plans.some(p=>p.name==='검증용 이름 변경'));
+        assert.equal(JSON.parse(await read(clean,key)).goals.length,3);
+        console.log('PASS concurrent goal editor, late set add/delete, v2 full restore, profile rename/delete, conflicting backup rejection');
+      } finally { await cleanContext.close(); }
+    }
 
     await page.locator('#btnSettingsBack').click();
     await day(page,'2026-12-03');
