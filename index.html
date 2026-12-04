@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="workout-app-version" content="186">
+<meta name="workout-app-version" content="187">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#f5f6fa">
 <meta name="mobile-web-app-capable" content="yes">
@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" sizes="192x192" href="/workout-app/icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/workout-app/icon-192.png">
 <title>운동 루틴 · Light</title>
-<link rel="stylesheet" href="style.css?v=186">
+<link rel="stylesheet" href="style.css?v=187">
 
 
 </head>
@@ -127,6 +127,20 @@
       <p class="record-export-note">분석용 파일은 앱 복원에 사용할 수 없어요.</p>
       <p id="analysisExportStatus" class="save-hint" role="status"></p>
     </div>
+    <div class="settings-head">Google Drive 동기화</div>
+    <section id="driveSyncSettings" class="settings-card settings-data-card drive-sync-card" aria-label="Google Drive 동기화">
+      <p data-drive-status role="status">꺼짐 · 연결 검증 대기</p>
+      <p>최근 28일의 운동·체중·허리둘레·칼로리 요약을 내 Drive의 비공개 파일에 저장합니다.</p>
+      <p>체형·식사·칼로리 목표에는 플랜 간 공유 기록이 포함됩니다. 앱이 열려 있고 온라인이며 인증이 유효할 때 갱신합니다.</p>
+      <p data-drive-details></p>
+      <div class="transfer-actions">
+        <button class="btn-reset" type="button" data-drive-connect disabled>연결 준비</button>
+        <button class="btn-reset" type="button" data-drive-consent hidden>동의하고 전송</button>
+        <button class="btn-reset" type="button" data-drive-now hidden>지금 동기화</button>
+        <a class="btn-reset" target="_blank" rel="noopener noreferrer" data-drive-open hidden>Drive 파일 열기</a>
+        <button class="btn-reset" type="button" data-drive-disconnect hidden>연결 해제</button>
+      </div>
+    </section>
     <details class="settings-card settings-data-card">
       <summary>기록 텍스트 공유</summary>
       <p class="record-export-note">운동기록을 텍스트로 확인하고 복사합니다.</p>
@@ -149,7 +163,7 @@
 
     <div class="settings-head">앱 정보</div>
     <div class="settings-card app-version-card">
-      <strong>앱 버전 186 · 2026-12-04</strong>
+      <strong>앱 버전 187 · 2026-12-04</strong>
       <button class="btn-reset" id="btnCheckUpdate" type="button">업데이트 확인</button>
       <p id="updateStatus" class="record-export-note" role="status"></p>
     </div>
@@ -313,7 +327,8 @@
 
 <nav class="tab-bar" id="modeToggle" role="tablist"></nav>
 
-<script src="app.js?v=186"></script>
+<script src="drive-sync.js?v=187"></script>
+<script src="app.js?v=187"></script>
 
 
 

@@ -1,0 +1,66 @@
+{
+  "app.js": [
+    {
+      "before": "    scheduleWeeklySummary();\n",
+      "after": "    scheduleWeeklySummary();\n    if(operations.some(op=>op.key==='bulk-routine-profiles-v1'))globalThis.queueMicrotask?.(()=>driveSync?.lifecycle(true));\n"
+    },
+    {
+      "before": "      });scheduleWeeklySummary();return true;\n",
+      "after": "      });scheduleWeeklySummary();\n      if(operations.some(op=>op.key==='bulk-routine-profiles-v1'))globalThis.queueMicrotask?.(()=>driveSync?.lifecycle(true));\n      return true;\n"
+    },
+    {
+      "before": "    try { localStorage.setItem(key, JSON.stringify(val)); if(key===LOG_KEY||key===STORAGE_KEY||key===ACTIVE_PROFILE_KEY||key===CATALOG_KEY||key===temporaryKey())scheduleWeeklySummary(); return true; }\n",
+      "after": "    try { localStorage.setItem(key, JSON.stringify(val));\n      if(key==='bulk-routine-profiles-v1' || key==='bulk-routine-active-profile-v1')globalThis.queueMicrotask?.(()=>driveSync?.lifecycle(key==='bulk-routine-profiles-v1'));\n      if(key===LOG_KEY||key===STORAGE_KEY||key===ACTIVE_PROFILE_KEY||key===CATALOG_KEY||key===temporaryKey())scheduleWeeklySummary(); return true; }\n"
+    },
+    {
+      "before": "",
+      "after": "        driveSync?.lifecycle(true);\n"
+    },
+    {
+      "before": "",
+      "after": "\n  function initDriveSync() {\n    const ui = document.getElementById('driveSyncSettings');\n    const integration = typeof GeunLogDrive === 'undefined' ? null : GeunLogDrive.production();\n    if (!integration) return null;\n    const find = selector => ui.querySelector(selector);\n    const status = find('[data-drive-status]');\n    const connect = find('[data-drive-connect]');\n    const consent = find('[data-drive-consent]');\n    const disconnect = find('[data-drive-disconnect]');\n    const sync = find('[data-drive-now]');\n    const open = find('[data-drive-open]');\n    const profile = () => {\n      checkProfileSnapshot();\n      return {name: activeProfile, list: localStorage.getItem(PROFILES_KEY)};\n    };\n    const relevant = name => name === LOG_KEY || name === BodyTracker.key ||\n      name === 'geunlog-body-v1' || name === CaloriePlan.key || name === CaloriePlan.deletionKey;\n    const sourceStamp = () => JSON.stringify([CaloriePlan.today(), ...[LOG_KEY, BodyTracker.key, 'geunlog-body-v1',\n      CaloriePlan.key, CaloriePlan.deletionKey, restoreJournalKey].map(key => localStorage.getItem(key))]);\n\n    connect.disabled = false;\n    status.textContent = '꺼짐';\n    const client = GeunLogDrive.controller({...integration, storage: localStorage, locks: navigator.locks, profile, sourceStamp,\n      snapshot: () => navigator.locks.request(BodyTracker.key, () => {\n        if (localStorage.getItem(restoreJournalKey) !== null) throw Error('복원 확인 필요');\n        return analysisSnapshot(28);\n      }),\n      online: () => navigator.onLine,\n      render(state) {\n        status.textContent = state.message;\n        const name = state.selected?.plan ?? state.binding?.plan;\n        find('[data-drive-details]').textContent = [state.selected?.account || state.account, name,\n          state.binding?.last && '마지막 성공 ' + new Date(state.binding.last).toLocaleString('ko-KR')]\n          .filter(Boolean).join(' · ');\n        consent.hidden = !state.selected;\n        disconnect.hidden = !state.binding && !state.selected && !state.account;\n        sync.hidden = !state.binding || state.binding.stopped;\n        sync.disabled = ['busy', 'auth', 'binding', 'remote', 'race', 'offline'].includes(state.code);\n        open.hidden = !state.binding?.readyFile;\n        if (!open.hidden)open.href = 'https://drive.google.com/open?id=' + encodeURIComponent(state.binding.readyFile);\n        connect.hidden = ['busy', 'consent'].includes(state.code);\n      }\n    });\n    let prepared = false;\n    connect.onclick = async () => {\n      try {\n        if (!prepared && integration.prepare) {\n          await integration.prepare();\n          prepared = true;\n          connect.textContent = 'Google 계정 선택';\n          return;\n        }\n        await client.authorize();\n      } catch { status.textContent = 'Google 연결을 준비하지 못했어요.'; }\n    };\n    consent.onclick = () => client.confirm();\n    disconnect.onclick = () => client.disconnect();\n    sync.onclick = () => client.sync();\n    window.addEventListener('storage', event => {\n      if (event.storageArea !== localStorage) return;\n      if (event.key === null || event.key === PROFILES_KEY) client.lifecycle(true);\n      else if (event.key === ACTIVE_PROFILE_KEY) client.lifecycle();\n      else if (event.key === GeunLogDrive.stopKey || event.key === GeunLogDrive.invalidKey) client.externalStop();\n      else if (relevant(event.key)) client.schedule();\n    });\n    window.addEventListener('online', client.refresh);\n    window.addEventListener('offline', client.refresh);\n    document.addEventListener('visibilitychange', () => {\n      if (!document.hidden) client.refresh();\n    });\n    let last = '';\n    // Covers commit paths that write directly, including body overlay and goal deletion.\n    setInterval(() => {\n      if (document.hidden) return;\n      try {\n        if (localStorage.getItem(restoreJournalKey) !== null) return;\n        const next = sourceStamp();\n        if (next !== last) { last = next; client.schedule(); }\n      } catch { /* Local features remain available if storage cannot be read. */ }\n    }, 1800);\n    client.refresh();\n    return client;\n  }\n  var driveSync = initDriveSync();\n"
+    }
+  ],
+  "index.html": [
+    {
+      "before": "<meta name=\"workout-app-version\" content=\"186\">\n",
+      "after": "<meta name=\"workout-app-version\" content=\"187\">\n"
+    },
+    {
+      "before": "<link rel=\"stylesheet\" href=\"style.css?v=186\">\n",
+      "after": "<link rel=\"stylesheet\" href=\"style.css?v=187\">\n"
+    },
+    {
+      "before": "",
+      "after": "    <div class=\"settings-head\">Google Drive 동기화</div>\n    <section id=\"driveSyncSettings\" class=\"settings-card settings-data-card drive-sync-card\" aria-label=\"Google Drive 동기화\">\n      <p data-drive-status role=\"status\">꺼짐 · 연결 검증 대기</p>\n      <p>최근 28일의 운동·체중·허리둘레·칼로리 요약을 내 Drive의 비공개 파일에 저장합니다.</p>\n      <p>체형·식사·칼로리 목표에는 플랜 간 공유 기록이 포함됩니다. 앱이 열려 있고 온라인이며 인증이 유효할 때 갱신합니다.</p>\n      <p data-drive-details></p>\n      <div class=\"transfer-actions\">\n        <button class=\"btn-reset\" type=\"button\" data-drive-connect disabled>연결 준비</button>\n        <button class=\"btn-reset\" type=\"button\" data-drive-consent hidden>동의하고 전송</button>\n        <button class=\"btn-reset\" type=\"button\" data-drive-now hidden>지금 동기화</button>\n        <a class=\"btn-reset\" target=\"_blank\" rel=\"noopener noreferrer\" data-drive-open hidden>Drive 파일 열기</a>\n        <button class=\"btn-reset\" type=\"button\" data-drive-disconnect hidden>연결 해제</button>\n      </div>\n    </section>\n"
+    },
+    {
+      "before": "      <strong>앱 버전 186 · 2026-12-04</strong>\n",
+      "after": "      <strong>앱 버전 187 · 2026-12-04</strong>\n"
+    },
+    {
+      "before": "<script src=\"app.js?v=186\"></script>\n",
+      "after": "<script src=\"drive-sync.js?v=187\"></script>\n<script src=\"app.js?v=187\"></script>\n"
+    }
+  ],
+  "style.css": [
+    {
+      "before": "",
+      "after": "\n.drive-sync-card p { margin: 0 0 8px; line-height: 1.55; overflow-wrap: anywhere; }\n.drive-sync-card [data-drive-status] { font-weight: 700; }\n.drive-sync-card [data-drive-details]:empty { display: none; }\n.drive-sync-card .transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; }\n.drive-sync-card .btn-reset { min-height: 44px; }\n.drive-sync-card [hidden] { display: none !important; }\n"
+    }
+  ],
+  "sw.js": [
+    {
+      "before": "const CACHE_NAME = CACHE_PREFIX + 'v186-release-186';\n",
+      "after": "const CACHE_NAME = CACHE_PREFIX + 'v187-release-187';\n"
+    },
+    {
+      "before": "const ASSET_HASHES = {\"index.html\":\"c43ba02ca3476d74bfb4a0c0aa4d8d3eb71434c4bfd1fc49578fed0c0db72b49\",\"app.js\":\"9f81940a3496defd2ba737d2afaafa7daa3c246200ac691784ad45905ab86f5c\",\"style.css\":\"337c55243709396350ebeb47112898581ed31d101736413c5e682f38dddbfd85\"};\nconst APP_SHELL = [BASE+'index.html',BASE+'style.css?v='+RELEASE,BASE+'app.js?v='+RELEASE,BASE+'manifest.webmanifest',BASE+'icon-192.png',BASE+'icon-512.png'];\n",
+      "after": "const ASSET_HASHES = {\"index.html\":\"3eba159555cea2b3b4a90cf93165d3532a9e9278568005bea88c3c9c9635b70b\",\"app.js\":\"475cbe8b9b8ffa9784b01c49ac3d7b518d932bd31d71fd85f6c601184898429b\",\"style.css\":\"ce82934c2d4497715ce9683141d9e1be5e9c3720530d738c6a216d5cf04e0cf7\",\"drive-sync.js\":\"72c49b8231f258f2a8451d3725bce4595d091985f3b82618af68fe048d213136\"};\nconst APP_SHELL = [BASE+'index.html',BASE+'style.css?v='+RELEASE,BASE+'app.js?v='+RELEASE,BASE+'drive-sync.js?v='+RELEASE,BASE+'manifest.webmanifest',BASE+'icon-192.png',BASE+'icon-512.png'];\n"
+    },
+    {
+      "before": "  if(name==='app.js' || name==='style.css'){\n",
+      "after": "  if(name==='app.js' || name==='drive-sync.js' || name==='style.css'){\n"
+    }
+  ]
+}

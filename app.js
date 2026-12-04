@@ -631,6 +631,7 @@ return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasu
       localStorage.removeItem(restoreJournalKey);
     }catch(error){recoverBodyRestore();throw error;}
     scheduleWeeklySummary();
+    if(operations.some(op=>op.key==='bulk-routine-profiles-v1'))globalThis.queueMicrotask?.(()=>driveSync?.lifecycle(true));
     return true;
   }
   try{
@@ -668,7 +669,9 @@ return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasu
       operations.forEach(function(op,i){
         if(op.remove)localStorage.removeItem(op.key);else localStorage.setItem(op.key,JSON.stringify(op.value));
         applied.push(i);
-      });scheduleWeeklySummary();return true;
+      });scheduleWeeklySummary();
+      if(operations.some(op=>op.key==='bulk-routine-profiles-v1'))globalThis.queueMicrotask?.(()=>driveSync?.lifecycle(true));
+      return true;
     } catch(e){
       applied.reverse().forEach(function(i){try{var p=previous[i];if(p.raw===null)localStorage.removeItem(p.key);else localStorage.setItem(p.key,p.raw);}catch(ignore){}});
       return false;
@@ -739,7 +742,9 @@ return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasu
   }
   function writeJSON(key, val) {
     if(typeof recordDataLocked!=='undefined' && recordDataLocked && key===LOG_KEY)return false;
-    try { localStorage.setItem(key, JSON.stringify(val)); if(key===LOG_KEY||key===STORAGE_KEY||key===ACTIVE_PROFILE_KEY||key===CATALOG_KEY||key===temporaryKey())scheduleWeeklySummary(); return true; }
+    try { localStorage.setItem(key, JSON.stringify(val));
+      if(key==='bulk-routine-profiles-v1' || key==='bulk-routine-active-profile-v1')globalThis.queueMicrotask?.(()=>driveSync?.lifecycle(key==='bulk-routine-profiles-v1'));
+      if(key===LOG_KEY||key===STORAGE_KEY||key===ACTIVE_PROFILE_KEY||key===CATALOG_KEY||key===temporaryKey())scheduleWeeklySummary(); return true; }
     catch (e) { return false; }
   }
 
@@ -6326,6 +6331,7 @@ function estimateSession(day) {
 
         localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
         localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(nextName));
+        driveSync?.lifecycle(true);
       }
     } catch (error) {
       touched.reverse().forEach(function(item){
@@ -6555,6 +6561,91 @@ function estimateSession(day) {
     return CaloriePlan.analyze({days, clock, profile: activeProfile, settings,
       body: BodyTracker.read(), completed: completedSets(activeProfile)});
   }
+
+  function initDriveSync() {
+    const ui = document.getElementById('driveSyncSettings');
+    const integration = typeof GeunLogDrive === 'undefined' ? null : GeunLogDrive.production();
+    if (!integration) return null;
+    const find = selector => ui.querySelector(selector);
+    const status = find('[data-drive-status]');
+    const connect = find('[data-drive-connect]');
+    const consent = find('[data-drive-consent]');
+    const disconnect = find('[data-drive-disconnect]');
+    const sync = find('[data-drive-now]');
+    const open = find('[data-drive-open]');
+    const profile = () => {
+      checkProfileSnapshot();
+      return {name: activeProfile, list: localStorage.getItem(PROFILES_KEY)};
+    };
+    const relevant = name => name === LOG_KEY || name === BodyTracker.key ||
+      name === 'geunlog-body-v1' || name === CaloriePlan.key || name === CaloriePlan.deletionKey;
+    const sourceStamp = () => JSON.stringify([CaloriePlan.today(), ...[LOG_KEY, BodyTracker.key, 'geunlog-body-v1',
+      CaloriePlan.key, CaloriePlan.deletionKey, restoreJournalKey].map(key => localStorage.getItem(key))]);
+
+    connect.disabled = false;
+    status.textContent = '꺼짐';
+    const client = GeunLogDrive.controller({...integration, storage: localStorage, locks: navigator.locks, profile, sourceStamp,
+      snapshot: () => navigator.locks.request(BodyTracker.key, () => {
+        if (localStorage.getItem(restoreJournalKey) !== null) throw Error('복원 확인 필요');
+        return analysisSnapshot(28);
+      }),
+      online: () => navigator.onLine,
+      render(state) {
+        status.textContent = state.message;
+        const name = state.selected?.plan ?? state.binding?.plan;
+        find('[data-drive-details]').textContent = [state.selected?.account || state.account, name,
+          state.binding?.last && '마지막 성공 ' + new Date(state.binding.last).toLocaleString('ko-KR')]
+          .filter(Boolean).join(' · ');
+        consent.hidden = !state.selected;
+        disconnect.hidden = !state.binding && !state.selected && !state.account;
+        sync.hidden = !state.binding || state.binding.stopped;
+        sync.disabled = ['busy', 'auth', 'binding', 'remote', 'race', 'offline'].includes(state.code);
+        open.hidden = !state.binding?.readyFile;
+        if (!open.hidden)open.href = 'https://drive.google.com/open?id=' + encodeURIComponent(state.binding.readyFile);
+        connect.hidden = ['busy', 'consent'].includes(state.code);
+      }
+    });
+    let prepared = false;
+    connect.onclick = async () => {
+      try {
+        if (!prepared && integration.prepare) {
+          await integration.prepare();
+          prepared = true;
+          connect.textContent = 'Google 계정 선택';
+          return;
+        }
+        await client.authorize();
+      } catch { status.textContent = 'Google 연결을 준비하지 못했어요.'; }
+    };
+    consent.onclick = () => client.confirm();
+    disconnect.onclick = () => client.disconnect();
+    sync.onclick = () => client.sync();
+    window.addEventListener('storage', event => {
+      if (event.storageArea !== localStorage) return;
+      if (event.key === null || event.key === PROFILES_KEY) client.lifecycle(true);
+      else if (event.key === ACTIVE_PROFILE_KEY) client.lifecycle();
+      else if (event.key === GeunLogDrive.stopKey || event.key === GeunLogDrive.invalidKey) client.externalStop();
+      else if (relevant(event.key)) client.schedule();
+    });
+    window.addEventListener('online', client.refresh);
+    window.addEventListener('offline', client.refresh);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) client.refresh();
+    });
+    let last = '';
+    // Covers commit paths that write directly, including body overlay and goal deletion.
+    setInterval(() => {
+      if (document.hidden) return;
+      try {
+        if (localStorage.getItem(restoreJournalKey) !== null) return;
+        const next = sourceStamp();
+        if (next !== last) { last = next; client.schedule(); }
+      } catch { /* Local features remain available if storage cannot be read. */ }
+    }, 1800);
+    client.refresh();
+    return client;
+  }
+  var driveSync = initDriveSync();
 
   function paintCalorieDay(detail, date, body, editMeal) {
     const panel = document.createElement('details');
