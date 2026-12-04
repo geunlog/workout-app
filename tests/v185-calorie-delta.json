@@ -194,7 +194,7 @@
   "style.css": [
     {
       "before": "",
-      "after": "\n.calorie-fields { display: grid; gap: 10px; margin-bottom: 10px; }\n.calorie-settings label, .body-calorie-day label { display: grid; gap: 4px; }\n.calorie-settings input, .calorie-settings select, .body-calorie-day select {\n  box-sizing: border-box;\n  width: 100%;\n  min-width: 0;\n  min-height: 44px;\n  font: inherit;\n}\n.calorie-settings button, .body-calorie-day button { min-height: 44px; }\n.calorie-settings ul { list-style: none; padding: 0; }\n.calorie-settings li + li { margin-top: 6px; }\n.calorie-settings details summary, .body-calorie-day summary { cursor: pointer; line-height: 44px; }\n.body-calorie-day { margin-block: 6px; }\n.body-calorie-day button { margin-top: 8px; }\n"
+      "after": "\n.calorie-fields { display: grid; gap: 10px; margin-bottom: 10px; }\n.calorie-settings label, .body-calorie-day label { display: grid; gap: 4px; }\n.calorie-settings input, .calorie-settings select, .body-calorie-day select {\n  box-sizing: border-box;\n  width: 100%;\n  min-width: 0;\n  min-height: 44px;\n  font: inherit;\n}\n.calorie-settings button, .body-calorie-day button { min-height: 44px; }\n.calorie-settings ul { list-style: none; padding: 0; }\n.calorie-settings li + li { margin-top: 6px; }\n.calorie-settings details summary, .body-calorie-day summary { cursor: pointer; line-height: 44px; }\n.body-calorie-day { margin-block: 6px; }\n.body-calorie-day button { margin-top: 8px; }\n.body-graph-detail:has(> .body-calorie-day) { display: block; }\n.body-calorie-day [data-calorie-result] { line-height: 1.6; overflow-wrap: anywhere; }\n"
     }
   ],
   "sw.js": [
@@ -204,7 +204,7 @@
     },
     {
       "before": "const ASSET_HASHES = {\"index.html\":\"7cc1467b4845d71b0f21fa87453039462f666259cd056aa6b3ab64a9fd518d83\",\"app.js\":\"d9f6b2b208b24ee6bfc2e274e38247a401b8d2875ce7f820149351a17b2048de\",\"style.css\":\"f317d20df68c8cf2562207d13ac5e62daa348ddd006f16d49a2cd945446a8dc6\"};\n",
-      "after": "const ASSET_HASHES = {\"index.html\":\"ac77b1f33269be5ca0fc1214b03868e1376af3b4ebe10eb56df6f2ca6e24b59b\",\"app.js\":\"45225217b2551006ff4d1d3a536c922ed336e631241b625d26520a151461e3ef\",\"style.css\":\"4ee8dc73e87dda386a8a2872811595a00eee76659ba3abc905d9c5893c8ca1e7\"};\n"
+      "after": "const ASSET_HASHES = {\"index.html\":\"ac77b1f33269be5ca0fc1214b03868e1376af3b4ebe10eb56df6f2ca6e24b59b\",\"app.js\":\"45225217b2551006ff4d1d3a536c922ed336e631241b625d26520a151461e3ef\",\"style.css\":\"ae4339889f9f1d5be527c0b7188d674643bbad8c46241179cfc72fdad52d57e2\"};\n"
     }
   ]
 }

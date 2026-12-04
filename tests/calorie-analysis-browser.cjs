@@ -101,7 +101,9 @@ async function syntheticPreview(browser, origin, width) {
     await old.locator('#btnSettingsBack').click();
     await body(old);
     await day(old,'2026-12-03');
+    await old.setViewportSize({width,height:1900});
     await old.locator('.body-month-panel').screenshot({path:out+'/calorie-before-calendar-'+width+'.png'});
+    await old.setViewportSize({width,height:844});
     await old.getByRole('button',{name:'전날 식사 수정'}).click(); // v184 remains open across the new settings write.
     await page.locator('#btnSettings').click();
     assert.equal(await goalForm(page).locator('[name=training]').inputValue(),'');
@@ -151,6 +153,8 @@ async function syntheticPreview(browser, origin, width) {
     await assertText(page.locator('.body-calorie-day'),'목표 가정값 2925 kcal');
     await page.locator('[data-calorie-day]').selectOption('rest');
     await assertText(page.locator('.body-calorie-day'),'휴식일 · 수동 지정');
+    assert(await page.locator('.body-calorie-day').evaluate(element =>
+      element.clientWidth >= element.parentElement.clientWidth - 24), 'day controls occupy the full detail width');
     await page.locator('.body-calorie-day').screenshot({path:out+'/calorie-day-selection-'+width+'.png'});
     await page.locator('[data-calorie-day]').selectOption('');
     await assertText(page.locator('.body-calorie-day'),'훈련일 · 저장된 웨이트 기록');
@@ -162,7 +166,9 @@ async function syntheticPreview(browser, origin, width) {
     await meal.screenshot({path:out+'/calorie-meal-edit-'+width+'.png'});
     await meal.getByRole('button',{name:'저장'}).click();
     await assertText(page.locator('.body-calorie-day'),'차이 기반 추정값 3225 kcal');
+    await page.setViewportSize({width,height:1900});
     await page.locator('.body-month-panel').screenshot({path:out+'/calorie-after-calendar-'+width+'.png'});
+    await page.setViewportSize({width,height:844});
     if(width===390){
       // Later changes to actual workout records override the prior auto classification.
       const raw=await read(page,logKey);

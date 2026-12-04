@@ -3624,3 +3624,5 @@ dialog.body-dialog{inset:auto 0!important;top:var(--body-dialog-center,50%)!impo
 .calorie-settings details summary, .body-calorie-day summary { cursor: pointer; line-height: 44px; }
 .body-calorie-day { margin-block: 6px; }
 .body-calorie-day button { margin-top: 8px; }
+.body-graph-detail:has(> .body-calorie-day) { display: block; }
+.body-calorie-day [data-calorie-result] { line-height: 1.6; overflow-wrap: anywhere; }
