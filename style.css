@@ -3629,7 +3629,8 @@ dialog.body-dialog{inset:auto 0!important;top:var(--body-dialog-center,50%)!impo
 
 .calorie-settings [data-goal-mode]{font-size:15px;margin:0 0 12px}
 .calorie-form-actions,.calorie-history-row div{display:flex;flex-wrap:wrap;gap:8px}
-.calorie-fields .body-date-button{width:100%;text-align:left}
+.calorie-fields .body-date-button{width:100%;text-align:left;border-radius:10px}
+.calorie-date-calendar footer{grid-template-columns:1fr 1fr 1.4fr}
 .calorie-history-row{display:grid;grid-template-columns:1fr auto;gap:4px 8px;padding:10px 0;border-top:1px solid var(--line)}
 .calorie-history-row span{grid-column:1/-1;grid-row:2;font-size:13px}
 .calorie-history-row div{grid-column:2;grid-row:1;align-self:center}

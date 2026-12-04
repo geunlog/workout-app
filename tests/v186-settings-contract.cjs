@@ -1,7 +1,7 @@
 // Reverse only the pinned v186 settings changes before checking earlier release contracts.
 const fs = require('node:fs'), assert = require('node:assert/strict'), crypto = require('node:crypto');
 const raw = fs.readFileSync('tests/v186-settings-delta.json');
-assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), 'b42e2e015c12b74e05dc786c04c02faaf29f132f90e249013858a07b090e98a5');
+assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), '04aee6c30bec1f1253d48971ea5bf8ff8d2f2eb4ba7b68e79b484ba2f88e054e');
 const changes = JSON.parse(raw);
 function read(file) {
   let source = fs.readFileSync(file, 'utf8');

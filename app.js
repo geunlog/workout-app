@@ -286,9 +286,9 @@ function monthDays(year,month){return new Date(year,month+1,0).getDate();}
 const calendarIcon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/></svg>';
 function validTime(v){return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v);}
 function calendar(input,max='',label='측정 날짜 선택',settings=false){
- const trigger=document.activeElement,today=localNow().slice(0,10),initial=input.value||today;
+ const trigger=document.activeElement,today=settings?CaloriePlan.today():localNow().slice(0,10),initial=input.value||today;
  let selected=initial;let [year,month]=initial.split('-').map(Number);month--;
- const dialog=document.createElement('dialog');dialog.className='body-calendar';dialog.setAttribute('aria-label',label);
+ const dialog=document.createElement('dialog');dialog.className=settings?'body-calendar calorie-date-calendar':'body-calendar';dialog.setAttribute('aria-label',label);
  if(settings)dialog.onclick=event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}};
  const close=()=>dialog.close();dialog.onclose=()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});};
  function draw(){
@@ -299,7 +299,7 @@ function calendar(input,max='',label='측정 날짜 선택',settings=false){
   dialog.querySelector('[data-prev]').onclick=()=>move(-1);dialog.querySelector('[data-next]').disabled=!!max&&year+'-'+String(month+1).padStart(2,'0')>=max.slice(0,7);dialog.querySelector('[data-prev]').disabled=year===1900&&month===0;dialog.querySelector('[data-next]').onclick=()=>move(1);
   dialog.querySelector('[data-year]').onchange=e=>{year=Number(e.target.value);draw();if(settings)dialog.querySelector('[data-year]').focus();};dialog.querySelector('[data-month]').onchange=e=>{month=Number(e.target.value);draw();if(settings)dialog.querySelector('[data-month]').focus();};
   const choose=day=>{input.value=day;input.dispatchEvent(new Event('change',{bubbles:true}));close();};
-  dialog.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{selected=b.dataset.day;draw();dialog.querySelector('[data-day="'+selected+'"]').focus();});dialog.querySelector('[data-today]').onclick=()=>{selected=today;[year,month]=today.split('-').map(Number);month--;draw();};dialog.querySelector('[data-apply]').onclick=()=>choose(selected);
+  dialog.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{selected=b.dataset.day;draw();dialog.querySelector('[data-day="'+selected+'"]').focus();});dialog.querySelector('[data-today]').onclick=()=>{selected=today;[year,month]=today.split('-').map(Number);month--;draw();if(settings)dialog.querySelector('[data-today]').focus();};dialog.querySelector('[data-apply]').onclick=()=>choose(selected);
  }
  draw();document.body.append(dialog);dialog.showModal();dialog.querySelector('[data-close]').focus({preventScroll:true});
 }
