@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="workout-app-version" content="185">
+<meta name="workout-app-version" content="186">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#f5f6fa">
 <meta name="mobile-web-app-capable" content="yes">
@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" sizes="192x192" href="/workout-app/icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/workout-app/icon-192.png">
 <title>운동 루틴 · Light</title>
-<link rel="stylesheet" href="style.css?v=185">
+<link rel="stylesheet" href="style.css?v=186">
 
 
 </head>
@@ -86,27 +86,31 @@
     <div class="settings-head">칼로리 목표</div>
     <section class="settings-card calorie-settings" aria-label="칼로리 목표">
       <form id="calorieGoalForm">
+        <h3 data-goal-mode>목표 추가</h3>
         <div class="calorie-fields">
           <label>훈련일 목표 (kcal)<input name="training" type="number" min="1" step="1" inputmode="numeric"></label>
           <label>휴식일 목표 (kcal)<input name="rest" type="number" min="1" step="1" inputmode="numeric"></label>
-          <label>적용 시작일<input name="startDate" type="date" required></label>
+          <label>적용 시작일<input name="startDate" type="hidden"><button class="body-date-button" type="button" data-goal-date aria-haspopup="dialog">날짜 선택</button></label>
         </div>
-        <button class="btn-reset btn-save-now" type="submit">목표 저장</button>
+        <div class="calorie-form-actions"><button class="btn-reset btn-save-now" type="submit">목표 저장</button><button class="btn-reset" type="button" data-goal-cancel hidden>수정 취소</button></div>
       </form>
       <p id="calorieGoalStatus" class="save-hint" role="status"></p>
       <details><summary>목표 이력</summary><ul id="calorieGoalHistory"></ul></details>
     </section>
 
-    <div class="settings-head">백업·내보내기</div>
-    <div class="settings-card"><p id="backupStatus" class="record-export-note"></p>
-      <p class="record-export-note">루틴·기록·메모와 공통 종목을 백업해요.</p>
+    <div class="settings-head">백업 및 복원</div>
+    <div class="settings-card settings-data-card">
+      <p class="record-export-note">앱 기록을 파일로 보관하고 나중에 복원합니다.</p>
+      <button class="btn-reset btn-save-now" id="btnDataExportAll" type="button">전체 플랜 백업</button>
+      <p class="record-export-note">모든 플랜과 체형 측정 기록 등을 보관합니다.</p>
       <div class="transfer-actions">
-        <details class="backup-options"><summary>백업 경로 설정</summary><button class="btn-reset" id="btnBackupFolder" type="button">폴더 선택</button></details>
-        <button class="btn-reset btn-save-now" id="btnDataExport" type="button">현재 백업</button>
-        <button class="btn-reset" id="btnDataExportAll" type="button">전체 백업</button>
-        <button class="btn-reset" id="btnDataImport" type="button">가져오기</button>
+        <button class="btn-reset" id="btnDataExport" type="button">현재 플랜만 백업</button>
+        <button class="btn-reset" id="btnDataImport" type="button">백업 파일 가져오기</button>
         <input id="dataImportFile" type="file" accept=".json,application/json" hidden>
       </div>
+      <p class="record-export-note">현재 플랜 백업에는 체형 측정 기록이 포함되지 않아요.</p>
+      <p id="backupStatus" class="record-export-note"></p>
+      <details class="backup-options"><summary>추가 설정</summary><button class="btn-reset" id="btnBackupFolder" type="button">백업 폴더 선택</button></details>
       <div id="dataImportPreview" hidden><p class="record-export-note">현재 플랜에 가져오면 루틴은 교체하고, 기존 종목과 기록은 유지하며 파일의 새 항목을 추가해요. 새 플랜으로 가져오면 파일 내용을 별도 플랜으로 복원해요.</p>
         <p id="dataImportSummary" class="record-export-note"></p>
         <button class="btn-reset btn-save-now" id="btnImportMergeCurrent" type="button">현재 플랜에 가져오기</button>
@@ -114,23 +118,25 @@
         <button class="btn-reset" id="btnImportCancel" type="button">취소</button>
       </div>
       <p class="save-hint" id="dataTransferHint" role="status" aria-live="polite"></p>
-    <div class="settings-export-section calorie-settings">
+    </div>
+    <div class="settings-head">분석 데이터 내보내기</div>
+    <div class="settings-card settings-data-card calorie-settings">
+      <p class="record-export-note">운동·체형·칼로리 기록을 분석용 JSON 파일로 저장합니다.</p>
       <label>분석 기간 <select id="analysisDays"><option value="28">최근 28일</option><option value="90">최근 90일</option></select></label>
       <button class="btn-reset" id="btnAnalysisExport" type="button">분석용 JSON 내보내기</button>
-      <p class="record-export-note">훈봇 분석용 · 복원에는 사용할 수 없어요.</p>
+      <p class="record-export-note">분석용 파일은 앱 복원에 사용할 수 없어요.</p>
       <p id="analysisExportStatus" class="save-hint" role="status"></p>
     </div>
-    <div class="settings-export-section">
-      <p class="record-export-note">공유용 텍스트 · 복원에는 사용할 수 없어요.</p>
+    <details class="settings-card settings-data-card">
+      <summary>기록 텍스트 공유</summary>
+      <p class="record-export-note">운동기록을 텍스트로 확인하고 복사합니다.</p>
       <button class="btn-reset record-export-open" id="btnRecordExport" type="button">기록 텍스트 보기</button>
       <div id="recordExportWrap" hidden>
         <textarea id="recordExportText" class="record-export-text-base record-export-text" readonly rows="12" aria-label="저장된 운동기록 텍스트"></textarea>
         <button class="btn-reset" id="btnRecordCopy" type="button">텍스트 복사</button>
         <p class="save-hint" id="recordExportHint" role="status" aria-live="polite"></p>
       </div>
-    </div>
-
-    </div>
+    </details>
     <details class="settings-card memo-settings"><summary id="memoSettingsTitle">운동 메모</summary>
     <div class="settings-card">
       <p class="record-export-note">운동 중 참고할 메모를 적어보세요.<br><span class="settings-subnote">저장하면 운동 탭에 표시돼요.</span></p>
@@ -143,7 +149,7 @@
 
     <div class="settings-head">앱 정보</div>
     <div class="settings-card app-version-card">
-      <strong>앱 버전 185 · 2026-12-04</strong>
+      <strong>앱 버전 186 · 2026-12-04</strong>
       <button class="btn-reset" id="btnCheckUpdate" type="button">업데이트 확인</button>
       <p id="updateStatus" class="record-export-note" role="status"></p>
     </div>
@@ -307,7 +313,7 @@
 
 <nav class="tab-bar" id="modeToggle" role="tablist"></nav>
 
-<script src="app.js?v=185"></script>
+<script src="app.js?v=186"></script>
 
 
 

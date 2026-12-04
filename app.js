@@ -43,6 +43,20 @@ const CaloriePlan = (() => {
   function read(raw = localStorage.getItem(key)) {
     return raw === null ? {version: 1, revision: 0, goals: [], plans: []} : validate(JSON.parse(raw));
   }
+  const deletionKey = 'geunlog-calorie-goal-deletions-v1';
+  function validateDeletions(dates) {
+    if (!Array.isArray(dates) || !dates.every(validDate) || new Set(dates).size !== dates.length) {
+      throw Error('삭제된 칼로리 목표 이력을 확인해주세요.');
+    }
+    return dates;
+  }
+  function readDeletions(raw = localStorage.getItem(deletionKey)) {
+    return raw === null ? [] : validateDeletions(JSON.parse(raw));
+  }
+  function effectiveGoals(data, deleted = readDeletions()) {
+    const dates = new Set(deleted);
+    return data.goals.filter(goal => !dates.has(goal.date));
+  }
   function setDay(data, profile, date, type) {
     let plan = data.plans.find(item => item.name === profile);
     if (!plan) {
@@ -114,7 +128,7 @@ const CaloriePlan = (() => {
       })
     };
   }
-  return {key, today, offset, validDate, validDays, validate, read, setDay, goalImpact, summarize, analyze};
+  return {key, deletionKey, validateDeletions, readDeletions, effectiveGoals, today, offset, validDate, validDays, validate, read, setDay, goalImpact, summarize, analyze};
 })();
 
 /* Body measurements belong to the person, independently of workout plans. */
@@ -271,20 +285,21 @@ function sameMeasurement(a,b){return a.at===b.at&&a.device===b.device&&a.note===
 function monthDays(year,month){return new Date(year,month+1,0).getDate();}
 const calendarIcon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 11h18"/></svg>';
 function validTime(v){return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v);}
-function calendar(input,max=''){
- const trigger=document.activeElement,today=localNow().slice(0,10),initial=input.value||today;
+function calendar(input,max='',label='측정 날짜 선택',settings=false){
+ const trigger=document.activeElement,today=settings?CaloriePlan.today():localNow().slice(0,10),initial=input.value||today;
  let selected=initial;let [year,month]=initial.split('-').map(Number);month--;
- const dialog=document.createElement('dialog');dialog.className='body-calendar';dialog.setAttribute('aria-label','측정 날짜 선택');
+ const dialog=document.createElement('dialog');dialog.className=settings?'body-calendar calorie-date-calendar':'body-calendar';dialog.setAttribute('aria-label',label);
+ if(settings)dialog.onclick=event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}};
  const close=()=>dialog.close();dialog.onclose=()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});};
  function draw(){
   const first=new Date(year,month,1).getDay(),count=monthDays(year,month),prefix=year+'-'+String(month+1).padStart(2,'0')+'-';
-  dialog.innerHTML='<header><h2>날짜 선택</h2><button type="button" data-close aria-label="닫기">×</button></header><div class="body-cal-month"><button type="button" data-prev aria-label="이전 달">‹</button><label><span class="body-sr">연도</span><select data-year>'+Array.from({length:Math.max(101,year-1900+1)},(_,i)=>1900+i).map(y=>'<option '+(y===year?'selected':'')+'>'+y+'</option>').join('')+'</select></label><label><span class="body-sr">월</span><select data-month>'+Array.from({length:12},(_,m)=>'<option value="'+m+'" '+(m===month?'selected':'')+'>'+(m+1)+'월</option>').join('')+'</select></label><button type="button" data-next aria-label="다음 달">›</button></div><div class="body-cal-grid">'+[...'일월화수목금토'].map(d=>'<span>'+d+'</span>').join('')+Array.from({length:first},()=>'<span></span>').join('')+Array.from({length:count},(_,i)=>{const day=prefix+String(i+1).padStart(2,'0');return '<button type="button" data-day="'+day+'" aria-label="'+day+'" aria-pressed="'+(day===selected)+'" '+(day===today?'aria-current="date" ':'')+(max&&day>max?'disabled':'')+'>'+(i+1)+'</button>';}).join('')+'</div><footer><button type="button" data-today>오늘</button><button type="button" data-apply class="body-primary">선택 완료</button></footer>';
+  dialog.innerHTML='<header><h2>날짜 선택</h2><button type="button" data-close aria-label="닫기">×</button></header><div class="body-cal-month"><button type="button" data-prev aria-label="이전 달">‹</button><label><span class="body-sr">연도</span><select data-year>'+Array.from({length:Math.max(101,year-1900+(settings?11:1))},(_,i)=>1900+i).map(y=>'<option '+(y===year?'selected':'')+'>'+y+'</option>').join('')+'</select></label><label><span class="body-sr">월</span><select data-month>'+Array.from({length:12},(_,m)=>'<option value="'+m+'" '+(m===month?'selected':'')+'>'+(m+1)+'월</option>').join('')+'</select></label><button type="button" data-next aria-label="다음 달">›</button></div><div class="body-cal-grid">'+[...'일월화수목금토'].map(d=>'<span>'+d+'</span>').join('')+Array.from({length:first},()=>'<span></span>').join('')+Array.from({length:count},(_,i)=>{const day=prefix+String(i+1).padStart(2,'0');return '<button type="button" data-day="'+day+'" aria-label="'+day+'" aria-pressed="'+(day===selected)+'" '+(day===today?'aria-current="date" ':'')+(max&&day>max?'disabled':'')+'>'+(i+1)+'</button>';}).join('')+'</div><footer>'+(settings?'<button type="button" data-close>취소</button>':'')+'<button type="button" data-today>오늘</button><button type="button" data-apply class="body-primary">선택 완료</button></footer>';
  dialog.querySelectorAll('[data-close]').forEach(b=>b.onclick=close);
-  const move=n=>{const d=new Date(year,month+n,1);if(d.getFullYear()<1900)return;year=d.getFullYear();month=d.getMonth();draw();};
+  const move=n=>{const d=new Date(year,month+n,1);if(d.getFullYear()<1900)return;year=d.getFullYear();month=d.getMonth();draw();if(settings)(dialog.querySelector(n<0?'[data-prev]:enabled':'[data-next]:enabled')||dialog.querySelector('[data-year]')).focus();};
   dialog.querySelector('[data-prev]').onclick=()=>move(-1);dialog.querySelector('[data-next]').disabled=!!max&&year+'-'+String(month+1).padStart(2,'0')>=max.slice(0,7);dialog.querySelector('[data-prev]').disabled=year===1900&&month===0;dialog.querySelector('[data-next]').onclick=()=>move(1);
-  dialog.querySelector('[data-year]').onchange=e=>{year=Number(e.target.value);draw();};dialog.querySelector('[data-month]').onchange=e=>{month=Number(e.target.value);draw();};
+  dialog.querySelector('[data-year]').onchange=e=>{year=Number(e.target.value);draw();if(settings)dialog.querySelector('[data-year]').focus();};dialog.querySelector('[data-month]').onchange=e=>{month=Number(e.target.value);draw();if(settings)dialog.querySelector('[data-month]').focus();};
   const choose=day=>{input.value=day;input.dispatchEvent(new Event('change',{bubbles:true}));close();};
-  dialog.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{selected=b.dataset.day;draw();dialog.querySelector('[data-day="'+selected+'"]').focus();});dialog.querySelector('[data-today]').onclick=()=>{selected=today;[year,month]=today.split('-').map(Number);month--;draw();};dialog.querySelector('[data-apply]').onclick=()=>choose(selected);
+  dialog.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{selected=b.dataset.day;draw();dialog.querySelector('[data-day="'+selected+'"]').focus();});dialog.querySelector('[data-today]').onclick=()=>{selected=today;[year,month]=today.split('-').map(Number);month--;draw();if(settings)dialog.querySelector('[data-today]').focus();};dialog.querySelector('[data-apply]').onclick=()=>choose(selected);
  }
  draw();document.body.append(dialog);dialog.showModal();dialog.querySelector('[data-close]').focus({preventScroll:true});
 }
@@ -574,7 +589,7 @@ detail.querySelectorAll('[data-graph-edit]').forEach(button=>button.onclick=()=>
  root.querySelector('[data-import-open]').onclick=()=>root.querySelector('[data-import]').click();
  root.querySelector('[data-import]').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;if(file.size>10000000)throw Error('10MB 이하 파일을 선택해주세요.');const imported=JSON.parse(await file.text());if(imported.format!=='geunlog-body')throw Error('체형 기록 백업 파일을 선택해주세요.');await importBodyFile(root,imported);}catch(err){bodyNotice(err.message);}};
 }
-return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasurement,monthDays,historyMatches,validTime};
+return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasurement,monthDays,historyMatches,validTime,calendar};
 })();
 
 // ==== 원본 script 블록 1/2 (메인 앱 로직) ====
@@ -6535,7 +6550,9 @@ function estimateSession(day) {
 
   function analysisSnapshot(days, clock = new Date()) {
     checkProfileSnapshot();
-    return CaloriePlan.analyze({days, clock, profile: activeProfile, settings: CaloriePlan.read(),
+    const settings = CaloriePlan.read();
+    settings.goals = CaloriePlan.effectiveGoals(settings);
+    return CaloriePlan.analyze({days, clock, profile: activeProfile, settings,
       body: BodyTracker.read(), completed: completedSets(activeProfile)});
   }
 
@@ -6553,7 +6570,7 @@ function estimateSession(day) {
       const raw = localStorage.getItem(CaloriePlan.key);
       const settings = CaloriePlan.read(raw);
       const manual = settings.plans.find(plan => plan.name === profile)?.days.find(day => day.date === date)?.type;
-      const day = CaloriePlan.summarize(date, settings.goals, manual,
+      const day = CaloriePlan.summarize(date, CaloriePlan.effectiveGoals(settings), manual,
         completedSets(profile).get(date) || [], body.previousDayMeals);
       select.value = manual || '';
       panel.open = open;
@@ -6603,39 +6620,100 @@ function estimateSession(day) {
     const status = document.getElementById('calorieGoalStatus');
     if (reset) { form.reset(); status.textContent = ''; }
     const history = document.getElementById('calorieGoalHistory');
-    const submit = form.querySelector('button');
-    let raw, goals;
+    const submit = form.querySelector('[type=submit]'), dateButton = form.querySelector('[data-goal-date]');
+    const cancel = form.querySelector('[data-goal-cancel]'), dateInput = form.elements.startDate;
+    const heading = form.querySelector('[data-goal-mode]');
+    let raw, deletionRaw, goals, editing = null;
+    function syncDate() {
+      dateButton.textContent = dateInput.value ? dateInput.value.replaceAll('-', '.') : '날짜 선택';
+      dateButton.setAttribute('aria-label', '적용 시작일 ' + dateButton.textContent);
+    }
+    syncDate();
+    dateInput.onchange = syncDate;
+    dateButton.onclick = () => BodyTracker.calendar(dateInput, '', '적용 시작일 선택', true);
+    dateButton.disabled = false;
+    heading.textContent = '목표 추가';
+    cancel.hidden = true;
+    cancel.onclick = () => { loadCalorieGoals(true); dateButton.focus(); };
     try {
       raw = localStorage.getItem(CaloriePlan.key);
-      goals = CaloriePlan.read(raw).goals;
+      deletionRaw = localStorage.getItem(CaloriePlan.deletionKey);
+      goals = CaloriePlan.effectiveGoals(CaloriePlan.read(raw), CaloriePlan.readDeletions(deletionRaw));
     } catch (error) {
       history.textContent = '';
       status.textContent = error.message;
       submit.disabled = true;
       return;
     }
+    function checkSnapshot() {
+      if (localStorage.getItem(CaloriePlan.key) !== raw ||
+          localStorage.getItem(CaloriePlan.deletionKey) !== deletionRaw) {
+        throw Error('다른 화면에서 칼로리 설정이 바뀌었어요. 다시 열어주세요.');
+      }
+    }
+    const kcal = value => value === null ? '미설정' : value.toLocaleString('ko-KR');
+    const summary = goal => '훈련 ' + kcal(goal.training) + ' / 휴식 ' + kcal(goal.rest) + ' kcal';
     submit.disabled = false;
     history.replaceChildren();
+    if (!goals.length) {
+      const empty = document.createElement('li');
+      empty.textContent = '저장된 목표가 없어요.';
+      history.append(empty);
+    }
     for (const goal of [...goals].sort((a,b) => b.date.localeCompare(a.date))) {
       const row = document.createElement('li');
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'btn-reset';
-      button.textContent = goal.date + ' · 훈련 ' + (goal.training ?? '—') + ' / 휴식 ' + (goal.rest ?? '—') + ' kcal';
-      button.onclick = () => {
-        form.elements.startDate.value = goal.date;
+      row.className = 'calorie-history-row';
+      const title = document.createElement('strong');
+      title.textContent = goal.date.replaceAll('-', '.');
+      const info = document.createElement('span');
+      info.textContent = summary(goal);
+      const actions = document.createElement('div');
+      const edit = document.createElement('button'), remove = document.createElement('button');
+      for (const [button, label] of [[edit, '수정'], [remove, '삭제']]) {
+        button.type = 'button';
+        button.className = 'btn-reset';
+        button.textContent = label;
+        button.setAttribute('aria-label', goal.date + ' 목표 ' + label);
+      }
+      edit.onclick = () => {
+        editing = goal.date;
+        heading.textContent = goal.date.replaceAll('-', '.') + ' 목표 수정';
+        dateInput.value = goal.date;
+        syncDate();
+        dateButton.disabled = true;
+        cancel.hidden = false;
         form.elements.training.value = goal.training ?? '';
         form.elements.rest.value = goal.rest ?? '';
+        status.textContent = '';
         form.elements.training.focus();
       };
-      row.append(button);
+      remove.onclick = async () => {
+        const previous = goals.filter(item => item.date < goal.date).sort((a,b) => b.date.localeCompare(a.date))[0];
+        const message = goal.date + ' · ' + summary(goal) + '\n영향 기간: ' +
+          CaloriePlan.goalImpact(goals, goal.date) + '\n삭제 후: ' +
+          (previous ? previous.date + ' · ' + summary(previous) : '목표 미설정') +
+          '\n이 기간의 과거 분석 및 향후 칼로리 계산에 반영돼요.';
+        if (!await confirmDataAction('칼로리 목표 삭제', message, '목표 삭제', undefined, {hideBackup:true})) { remove.focus(); return; }
+        try {
+          await withCalorieLock(() => {
+            checkSnapshot();
+            const deleted = CaloriePlan.readDeletions(deletionRaw);
+            localStorage.setItem(CaloriePlan.deletionKey, JSON.stringify([...deleted, goal.date]));
+          });
+          loadCalorieGoals(true);
+          status.textContent = '칼로리 목표를 삭제했어요.';
+          submit.focus();
+        } catch (error) { status.textContent = error.message; }
+      };
+      actions.append(edit, remove);
+      row.append(title, info, actions);
       history.append(row);
     }
     form.onsubmit = async event => {
       event.preventDefault();
       if (submit.disabled) return;
       submit.disabled = true;
-      const date = form.elements.startDate.value;
+      const date = editing || dateInput.value;
       try {
         const parseKcal = input => {
           if (input.validity.badInput || (input.value && (!/^\d+$/.test(input.value) ||
@@ -6652,9 +6730,18 @@ function estimateSession(day) {
         if ((date < CaloriePlan.today() || goals.some(goal => goal.date === date)) &&
             !await confirmDataAction('목표 적용 기간 확인', CaloriePlan.goalImpact(goals, date) +
               '에 적용되는 목표가 바뀌어요. 이 기간에 적용할까요?', '목표 적용')) return;
-        await saveCalorieSettings(raw, data => {
+        await withCalorieLock(() => {
+          checkSnapshot();
+          const data = CaloriePlan.read(raw);
           data.goals = data.goals.filter(goal => goal.date !== date);
           data.goals.push({date, training, rest, updatedAt: new Date().toISOString()});
+          data.revision++;
+          const deleted = CaloriePlan.readDeletions(deletionRaw);
+          const value = CaloriePlan.validate(data);
+          if (deleted.includes(date)) {
+            storeFullRestore([{key: CaloriePlan.key, value},
+              {key: CaloriePlan.deletionKey, value: deleted.filter(day => day !== date)}]);
+          } else localStorage.setItem(CaloriePlan.key, JSON.stringify(value));
         });
         loadCalorieGoals(true);
         status.textContent = '칼로리 목표를 저장했어요.';
@@ -6825,8 +6912,8 @@ function estimateSession(day) {
   }
 
   function calorieBackup(plan, settings) {
-    const {version, goals} = settings;
-    if (goals.length) plan.calorieGoals = {version, goals};
+    const deletedDates = CaloriePlan.readDeletions(), goals = CaloriePlan.effectiveGoals(settings, deletedDates);
+    if (goals.length || deletedDates.length) plan.calorieGoals = {version: settings.version, goals, ...(deletedDates.length ? {deletedDates} : {})};
     return plan;
   }
 
@@ -6838,8 +6925,11 @@ function estimateSession(day) {
 
   function validateCalorieBackup(data, backupProfiles) {
     if (data.calorieGoals !== undefined) {
-      const {version, goals} = data.calorieGoals || {};
+      const {version, goals, deletedDates} = data.calorieGoals || {};
       CaloriePlan.validate({version, goals, revision: 0, plans: []});
+      if (deletedDates !== undefined && CaloriePlan.validateDeletions(deletedDates).some(date => goals.some(goal => goal.date === date))) {
+        throw Error('같은 날짜에 목표와 삭제 이력이 함께 있어요.');
+      }
     }
     for (const profile of backupProfiles) {
       if (profile.calorieDays !== undefined && !CaloriePlan.validDays(profile.calorieDays)) {
@@ -6857,7 +6947,16 @@ function estimateSession(day) {
     if (!hasCalorieBackup(data)) return [];
     const settings = CaloriePlan.read();
     const goals = new Map(settings.goals.map(goal => [goal.date, goal]));
+    const deleted = new Set(CaloriePlan.readDeletions());
+    const incomingDeletions = data.calorieGoals?.deletedDates || [];
+    for (const date of incomingDeletions) {
+      if (!deleted.has(date) && goals.has(date)) {
+        throw Error(date + ' 목표가 백업에서 삭제된 상태예요. 현재 목표를 확인해주세요.');
+      }
+      deleted.add(date);
+    }
     for (const goal of data.calorieGoals?.goals || []) {
+      if (deleted.has(goal.date)) continue;
       const existing = goals.get(goal.date);
       if (existing && (existing.training !== goal.training || existing.rest !== goal.rest)) {
         throw Error(goal.date + ' 칼로리 목표가 현재 이력과 달라요. 두 파일의 목표를 확인해주세요.');
@@ -6888,11 +6987,16 @@ function estimateSession(day) {
       settings.plans.push({name: destination, days: [...days.values()]});
     }
     settings.revision++;
-    return [{key: CaloriePlan.key, value: CaloriePlan.validate(settings)}];
+    const operations = [{key: CaloriePlan.key, value: CaloriePlan.validate(settings)}];
+    if (incomingDeletions.length) operations.push({key: CaloriePlan.deletionKey, value: [...deleted]});
+    return operations;
   }
 
   function calorieRestoreNotice(data) {
     const goals = data.calorieGoals?.goals || [];
+    if (data.calorieGoals?.deletedDates?.length) {
+      return '백업의 칼로리 목표·삭제 이력·날짜 분류를 합쳐요. 서로 다른 목표나 삭제 상태가 충돌하면 가져오기를 중단해요.';
+    }
     if (!goals.length) return '백업의 날짜 분류를 대상 플랜에 합쳐요.';
     return '파일의 칼로리 목표와 날짜 분류를 합쳐요. ' +
       goals.map(goal => goal.date).sort()[0] +
@@ -7031,11 +7135,7 @@ function estimateSession(day) {
     var stale=changed||!state.confirmed||days>=BACKUP_WARN_DAYS;
     el.classList.add(stale?'backup-stale':'backup-fresh');
     var title=changed?'백업 이후 변경됨':!state.confirmed?'파일 저장 확인 필요':days>=BACKUP_WARN_DAYS?'백업 확인 필요':'백업 최신';
-    var parts=['마지막 내보내기 '+ago+' · '+new Date(state.at).toLocaleDateString('ko-KR')];
-    if(changed)parts.push('변경 내용을 다시 백업해주세요.');
-    else if(days>=BACKUP_WARN_DAYS)parts.push('백업 파일의 보관 상태를 확인해주세요.');
-    if(!state.confirmed)parts.push('파일 앱에서 저장 여부를 확인해주세요.');
-    display('현재 플랜 · '+title,parts.join('\n'));
+    display('현재 플랜 · '+title,'마지막 내보내기 '+ago+' · '+new Date(state.at).toLocaleDateString('ko-KR'));
   }
   function recordSignature(date,dayKey,entry) {
     return JSON.stringify([

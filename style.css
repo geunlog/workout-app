@@ -3626,3 +3626,16 @@ dialog.body-dialog{inset:auto 0!important;top:var(--body-dialog-center,50%)!impo
 .body-calorie-day button { margin-top: 8px; }
 .body-graph-detail:has(> .body-calorie-day) { display: block; }
 .body-calorie-day [data-calorie-result] { line-height: 1.6; overflow-wrap: anywhere; }
+
+.calorie-settings [data-goal-mode]{font-size:15px;margin:0 0 12px}
+.calorie-form-actions,.calorie-history-row div{display:flex;flex-wrap:wrap;gap:8px}
+.calorie-fields .body-date-button{width:100%;text-align:left;border-radius:10px}
+.calorie-date-calendar footer{grid-template-columns:1fr 1fr 1.4fr}
+.calorie-history-row{display:grid;grid-template-columns:1fr auto;gap:4px 8px;padding:10px 0;border-top:1px solid var(--line)}
+.calorie-history-row span{grid-column:1/-1;grid-row:2;font-size:13px}
+.calorie-history-row div{grid-column:2;grid-row:1;align-self:center}
+.calorie-history-row button{padding-inline:10px}
+.settings-data-card > .record-export-note{margin:4px 0 8px}
+.settings-data-card .transfer-actions{flex-wrap:wrap}
+.settings-data-card label + button,.settings-data-card summary + button{margin-top:8px}
+.data-confirm-message{white-space:pre-line}
