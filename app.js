@@ -6647,6 +6647,64 @@ function estimateSession(day) {
   }
   var driveSync = initDriveSync();
 
+  async function initDrivePilot() {
+    if (typeof GeunLogDrive === 'undefined') return;
+    const ui = document.getElementById('drivePilotSettings');
+    if (!ui.hidden) return;
+    const pilot = await GeunLogDrive.pilotAccess({location, history, document, fetch: fetch.bind(globalThis)});
+    if (!pilot) return;
+    const status = ui.querySelector('[data-drive-pilot-status]');
+    const connect = ui.querySelector('[data-drive-pilot-connect]');
+    const run = ui.querySelector('[data-drive-pilot-run]');
+    let prepared = false, verified = null;
+    ui.hidden = false;
+    connect.onclick = async () => {
+      connect.disabled = true;
+      try {
+        if (!prepared) {
+          await pilot.prepare();
+          prepared = true;
+          connect.textContent = '시험 Google 계정 선택';
+          return;
+        }
+        verified = await pilot.authorize();
+        status.textContent = '등록된 시험 계정을 확인했습니다.';
+        connect.hidden = true;
+        run.hidden = false;
+      } catch (error) {
+        status.textContent = error.driveCode === 'binding' ? '등록된 시험 Google 계정을 선택해 주세요.' : 'Google 연결에 실패했습니다.';
+      } finally { connect.disabled = false; }
+    };
+    run.onclick = async () => {
+      if (!verified) return;
+      run.disabled = true;
+      status.textContent = '합성 파일 시험 중…';
+      try {
+        await GeunLogDrive.pilotTrial({...verified, drive: pilot.drive, storage: localStorage, locks: navigator.locks,
+          report: message => {status.textContent = message;}});
+        status.textContent = '통과 · 비공개 파일, 동일 파일 갱신, 이전 쓰기 거부를 확인했습니다.';
+      } catch (error) {
+        const messages = {
+          auth: 'Google 연결이 만료됐습니다.',
+          validator: 'Drive 파일의 ETag 또는 저장 내용을 확인할 수 없습니다.',
+          'stale-accepted': 'Drive가 이전 쓰기 요청을 거부하지 않았습니다.',
+          race: '파일 변경 충돌을 감지했습니다.',
+          remote: '시험 파일의 소유권 또는 비공개 권한을 확인할 수 없습니다.',
+          unsupported: '이 브라우저에서는 시험 파일을 안전하게 갱신할 수 없습니다.'
+        };
+        status.textContent = '시험 중단 · ' + (messages[error.driveCode] ?? '파일을 검증하지 못했습니다.');
+      } finally {
+        verified = null;
+        run.hidden = true;
+        run.disabled = false;
+        connect.hidden = false;
+      }
+    };
+  }
+  const checkDrivePilot = () => initDrivePilot().catch(() => {});
+  window.addEventListener('hashchange', checkDrivePilot);
+  checkDrivePilot();
+
   function paintCalorieDay(detail, date, body, editMeal) {
     const panel = document.createElement('details');
     panel.className = 'body-calorie-day';

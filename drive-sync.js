@@ -16,7 +16,7 @@ const GeunLogDrive = (() => {
     failed: '동기화에 실패했어요. 로컬 기록은 계속 사용할 수 있어요.',
     unsupported: '이 브라우저에서는 안전한 동기화를 사용할 수 없어요.'
   };
-  function fail(code) { throw Object.assign(new Error(code), {driveCode: code}); }
+  function fail(code, httpStatus) { throw Object.assign(new Error(code), {driveCode: code, httpStatus}); }
   const dayKeys = ['date', 'dayType', 'dayTypeSource', 'calorieTargetKcal', 'mealStatus',
     'mealStatusSource', 'differenceKcal', 'calorieAssumptionKcal', 'calorieEstimateKcal', 'calculationBasis'];
   function scalar(value) {
@@ -54,7 +54,7 @@ const GeunLogDrive = (() => {
       if (response.ok) return {body: await response.json(), etag: response.headers.get('ETag')};
       if (response.status === 404) return null;
       if (response.status === 409) return {conflict: true};
-      if (response.status === 412) fail('race');
+      if (response.status === 412) fail('race', response.status);
       if (response.status === 401) fail('auth');
       if (response.status === 429 || response.status >= 500) fail('retry');
       if (response.status === 403) {
@@ -78,8 +78,8 @@ const GeunLogDrive = (() => {
         if (typeof res?.body?.ids?.[0] !== 'string') fail('failed');
         return res.body.ids[0];
       },
-      async read(id, token, signal) {
-        return request(idPath(id) + '?fields=' + encodeURIComponent(fields), {}, token, signal);
+      async read(id, token, signal, extraFields = '') {
+        return request(idPath(id) + '?fields=' + encodeURIComponent(fields + extraFields), {}, token, signal);
       },
       async permissions(id, token, signal) {
         const query = new URLSearchParams({fields: 'nextPageToken,permissions(id,type,role,view,deleted)', includePermissionsForView: 'published'});
@@ -87,10 +87,10 @@ const GeunLogDrive = (() => {
         if (!Array.isArray(res?.body?.permissions) || res.body.nextPageToken) fail('remote');
         return res.body.permissions;
       },
-      async create(binding, token, signal) {
+      async create(binding, token, signal, name = fileName) {
         const res = await request('/drive/v3/files?ignoreDefaultVisibility=true&fields=id', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({id: binding.fileId, name: fileName, mimeType: 'application/json',
+          body: JSON.stringify({id: binding.fileId, name, mimeType: 'application/json',
             appProperties: {geunlogBinding: binding.id}})
         }, token, signal);
         if (!res || (!res.conflict && res.body?.id !== binding.fileId)) fail('remote');
@@ -357,6 +357,96 @@ const GeunLogDrive = (() => {
       client.requestAccessToken({prompt: 'select_account'});
     });
   }
+
+  const pilotName = 'GeunLog_합성_운영검증.json';
+  const pilotKey = 'geunlog-drive-pilot-file-v1';
+
+  async function pilotTrial({drive, session, account, storage, locks, report}) {
+    if (!locks?.request) fail('unsupported');
+    const token = () => {
+      if (session.expires <= Date.now()) fail('auth');
+      return session.value;
+    };
+    return locks.request(pilotKey, async () => {
+      let entry = JSON.parse(storage.getItem(pilotKey) ?? 'null');
+      if (!entry) {
+        entry = {id: crypto.randomUUID(), fileId: await drive.reserve(token())};
+        storage.setItem(pilotKey, JSON.stringify(entry));
+      }
+      if (!/^[a-f0-9-]{36}$/.test(entry.id) || !/^[A-Za-z0-9_-]{10,}$/.test(entry.fileId)) fail('remote');
+      const read = () => drive.read(entry.fileId, token(), undefined, ',size');
+      const inspect = async remote => {
+        const file = remote?.body;
+        if (!file || file.id !== entry.fileId || file.name !== pilotName || file.mimeType !== 'application/json' ||
+          file.ownedByMe !== true || file.shared !== false || file.trashed !== false || file.driveId ||
+          file.capabilities?.canEdit !== true || file.owners?.length !== 1 || file.owners[0].permissionId !== account.id ||
+          file.appProperties?.geunlogBinding !== entry.id || file.parents?.length !== 1) fail('remote');
+        const acl = await drive.permissions(entry.fileId, token());
+        if (acl.length !== 1 || acl[0].type !== 'user' || acl[0].role !== 'owner' ||
+          acl[0].id !== account.id || acl[0].view || acl[0].deleted) fail('remote');
+        return remote;
+      };
+      let remote = await read();
+      if (!remote) {
+        if (entry.created) fail('remote');
+        await drive.create(entry, token(), undefined, pilotName);
+        remote = await read();
+      }
+      const before = await inspect(remote);
+      storage.setItem(pilotKey, JSON.stringify({...entry, created: true}));
+      report('시험 파일의 소유권 및 비공개 권한 확인');
+      if (!strongValidator(before.etag)) fail('validator');
+      const makeSample = version => JSON.stringify({format: 'geunlog-drive-pilot', synthetic: true, version});
+      const first = makeSample(1), second = makeSample(2);
+      const [emptyHash, firstHash, secondHash] = await Promise.all(['', first, second].map(digest));
+      const originalHash = before.body.sha256Checksum;
+      if (originalHash && ![emptyHash, firstHash, secondHash].includes(originalHash)) fail('race');
+      if (!originalHash && before.body.size != null && String(before.body.size) !== '0') fail('race');
+      const update = async (etag, body, hash) => {
+        await drive.update(entry.fileId, etag, body, token());
+        const next = await inspect(await read());
+        if (!strongValidator(next.etag) || next.etag === etag || next.body.sha256Checksum !== hash) fail('validator');
+        return next;
+      };
+      const saved = originalHash === firstHash ? before : await update(before.etag, first, firstHash);
+      const latest = await update(saved.etag, second, secondHash);
+      try {
+        await drive.update(entry.fileId, saved.etag, first, token());
+      } catch (error) {
+        if (error.httpStatus !== 412) throw error;
+        const last = await inspect(await read());
+        if (last.etag !== latest.etag || last.body.sha256Checksum !== secondHash) fail('race');
+        return;
+      }
+      fail('stale-accepted');
+    });
+  }
+
+  async function pilotAccess({location, history, document, fetch}) {
+    const config = /* PILOT_CONFIG */ {"inviteHash":"7c32da3080b784c96f57b1fb132567e0116eb476ca1e6bda424f39d90d5fed2a","accountHash":"e5bb838774032eac65bd5438f8cb593a5d1e1cb375109b12b0b5ded76409bb11","origin":"https://geunlog.github.io","clientId":"124162939316-2gk5s92dq7ga18urqsrmpepo93psj5fn.apps.googleusercontent.com"};
+    const match = /^#drive-pilot=([a-f0-9]{48})$/.exec(location.hash);
+    if (!match || location.origin !== config?.origin || location.pathname !== '/workout-app/') return null;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    const invite = match[1];
+    if (await digest(invite) !== config.inviteHash) return null;
+    const drive = api(fetch);
+    return {
+      drive,
+      prepare: () => new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://accounts.google.com/gsi/client';
+        script.onload = resolve;
+        script.onerror = () => {script.remove(); reject(new Error('auth'));};
+        document.head.append(script);
+      }),
+      async authorize() {
+        const session = await googleIdentity(config.clientId)();
+        const account = await drive.account(session.value);
+        if (await digest(invite + ':' + account.label.trim().toLowerCase()) !== config.accountHash) fail('binding');
+        return {session, account};
+      }
+    };
+  }
   function production() {
     if (!liveRelease?.browserConditionalWriteVerified || !liveRelease?.clientId ||
         location.origin !== liveRelease.origin) return null;
@@ -375,6 +465,6 @@ const GeunLogDrive = (() => {
         return loader;
       }};
   }
-  return {payload, api, controller, googleIdentity, production, key, stopKey, invalidKey, fileName};
+  return {payload, api, controller, googleIdentity, production, pilotAccess, pilotTrial, key, stopKey, invalidKey, fileName};
 })();
 if (typeof module === 'object' && module.exports) module.exports = GeunLogDrive;
