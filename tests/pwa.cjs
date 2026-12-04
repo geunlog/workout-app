@@ -35,4 +35,30 @@ await launch();await context.setOffline(true);await page.goto(url);assert.equal(
 await page.locator('#modeToggle button').filter({hasText:/^운동$/}).click();await page.locator('#btnRoutineEdit').click();await page.locator('#btnAiMenu').click();await openBaseChoices(page);await page.locator('#btnBaseChatGPT').click();assert.equal(await page.locator('[data-exchange-copy]').count(),1);assert.equal(await page.locator('[data-exchange-json]').count(),1);await page.locator('.ai-base-survey [data-no]').click();if(await page.locator('#btnBasePlan').count()){await page.locator('[data-ai-menu-close]').click();await page.waitForFunction(()=>!history.state?.workoutAiMenu);}await page.locator('#btnRoutineEdit').click();assert.deepEqual(await values(),before);console.log('PASS external exchange survey available offline after update, storage unchanged');
 await mutateAndRestore(backup);assert.deepEqual(errors,[]);await page.screenshot({path:path.join(out,'pwa-offline.png'),fullPage:true});console.log(`PASS real SW ${oldVersion}->${targetVersion}, persistent browser restart, cache activation, synthetic routine/active-profile/guide/draft/catalog/settings/exercise-notes/logs/profiles/temporary/backup equality (only 3 known catalog additions excluded), offline restart`);
 console.log('PASS real UI save/edit/backup restore before update and after offline restart; NOT VERIFIED: OS-installed standalone PWA, Android keyboard');
-}catch(e){if(page)await page.screenshot({path:path.join(out,'pwa-failure.png'),fullPage:true}).catch(()=>{});throw e;}finally{if(context)await context.close();await new Promise(r=>server.close(r));fs.rmSync(profile,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});
+if(oldVersion==='184'){
+  const today=await page.evaluate(()=>CaloriePlan.today());
+  await page.locator('#btnSettings').click();
+  const goals=page.locator('#calorieGoalForm');
+  await goals.locator('[name=startDate]').fill(today);
+  await goals.locator('[name=training]').fill('2900');
+  await goals.locator('[name=rest]').fill('2500');
+  await goals.getByRole('button',{name:'목표 저장'}).click();
+  await page.waitForFunction(()=>document.getElementById('calorieGoalStatus').textContent.includes('저장했어요'));
+  await page.reload();
+  if(!(await page.locator('#btnAnalysisExport').isVisible()))await page.locator('#btnSettings').click();
+  const pending=page.waitForEvent('download');
+  await page.locator('#btnAnalysisExport').click();
+  const analysis=JSON.parse(fs.readFileSync(await (await pending).path(),'utf8'));
+  assert.equal(analysis.period.end,today);
+  assert.equal(analysis.days.at(-1).calorieTargetKcal,2900);
+  assert.equal(analysis.days.at(-1).actualIntakeKcal,null);
+  assert.deepEqual(errors,[]);
+  console.log('PASS v184 to v185 update, offline calorie goal save, reload and analysis download');
+}
+}catch(e){if(page)await page.screenshot({path:path.join(out,'pwa-failure.png'),fullPage:true}).catch(()=>{});throw e;}finally{if(context)await context.close();await new Promise(r=>server.close(r));fs.rmSync(profile,{recursive:true,force:true});}
+if(!process.env.PWA_BASELINE){
+  cp.execFileSync(process.execPath,[...process.execArgv,__filename],{
+    stdio:'inherit',env:{...process.env,PWA_BASELINE:'eaafb21bede16d419431fbcd9bfccd05dd2d742d'}
+  });
+}
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="workout-app-version" content="184">
+<meta name="workout-app-version" content="185">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#f5f6fa">
 <meta name="mobile-web-app-capable" content="yes">
@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" sizes="192x192" href="/workout-app/icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/workout-app/icon-192.png">
 <title>운동 루틴 · Light</title>
-<link rel="stylesheet" href="style.css?v=184">
+<link rel="stylesheet" href="style.css?v=185">
 
 
 </head>
@@ -83,6 +83,20 @@
       <p class="save-hint" id="profileActionHint" role="status" aria-live="polite"></p>
     </div>
 
+    <div class="settings-head">칼로리 목표</div>
+    <section class="settings-card calorie-settings" aria-label="칼로리 목표">
+      <form id="calorieGoalForm">
+        <div class="calorie-fields">
+          <label>훈련일 목표 (kcal)<input name="training" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label>휴식일 목표 (kcal)<input name="rest" type="number" min="1" step="1" inputmode="numeric"></label>
+          <label>적용 시작일<input name="startDate" type="date" required></label>
+        </div>
+        <button class="btn-reset btn-save-now" type="submit">목표 저장</button>
+      </form>
+      <p id="calorieGoalStatus" class="save-hint" role="status"></p>
+      <details><summary>목표 이력</summary><ul id="calorieGoalHistory"></ul></details>
+    </section>
+
     <div class="settings-head">백업·내보내기</div>
     <div class="settings-card"><p id="backupStatus" class="record-export-note"></p>
       <p class="record-export-note">루틴·기록·메모와 공통 종목을 백업해요.</p>
@@ -100,6 +114,12 @@
         <button class="btn-reset" id="btnImportCancel" type="button">취소</button>
       </div>
       <p class="save-hint" id="dataTransferHint" role="status" aria-live="polite"></p>
+    <div class="settings-export-section calorie-settings">
+      <label>분석 기간 <select id="analysisDays"><option value="28">최근 28일</option><option value="90">최근 90일</option></select></label>
+      <button class="btn-reset" id="btnAnalysisExport" type="button">분석용 JSON 내보내기</button>
+      <p class="record-export-note">훈봇 분석용 · 복원에는 사용할 수 없어요.</p>
+      <p id="analysisExportStatus" class="save-hint" role="status"></p>
+    </div>
     <div class="settings-export-section">
       <p class="record-export-note">공유용 텍스트 · 복원에는 사용할 수 없어요.</p>
       <button class="btn-reset record-export-open" id="btnRecordExport" type="button">기록 텍스트 보기</button>
@@ -123,7 +143,7 @@
 
     <div class="settings-head">앱 정보</div>
     <div class="settings-card app-version-card">
-      <strong>앱 버전 184 · 2026-11-27</strong>
+      <strong>앱 버전 185 · 2026-12-04</strong>
       <button class="btn-reset" id="btnCheckUpdate" type="button">업데이트 확인</button>
       <p id="updateStatus" class="record-export-note" role="status"></p>
     </div>
@@ -287,7 +307,7 @@
 
 <nav class="tab-bar" id="modeToggle" role="tablist"></nav>
 
-<script src="app.js?v=184"></script>
+<script src="app.js?v=185"></script>
 
 
 
