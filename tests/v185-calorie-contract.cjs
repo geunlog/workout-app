@@ -1,7 +1,7 @@
 // Reverse only the pinned v185 changes before checking earlier release contracts.
 const fs = require('node:fs'), assert = require('node:assert/strict'), crypto = require('node:crypto');
 const raw = fs.readFileSync('tests/v185-calorie-delta.json');
-assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), '9b83f23ef718a4e70e7e9250cf939f4598fc5a4f0ec4496c8319bc255e44fe8f');
+assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), '712beaebf192235424c328642e405d3c401e7d55fb8a87e315a4f07965b93b53');
 const changes = JSON.parse(raw);
 function read(file) {
   let source = fs.readFileSync(file, 'utf8');

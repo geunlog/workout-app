@@ -6373,6 +6373,7 @@ function estimateSession(day) {
           try {
             await withCalorieLock(()=>{
               checkProfileSnapshot();
+              if(name===activeProfile || profiles.length<=1 || !profiles.includes(name))return;
               const next=profiles.filter(p=>p!==name);
               const operations=profileStorageBases().map(base=>({key:keyFor(base,name),remove:true}));
               const calorieOp=calorieLifecycleOperation(name,null);
@@ -6760,16 +6761,20 @@ function estimateSession(day) {
       return;
     }
 
-    var next = profiles.concat(v);
+    const owner=activeProfile, button=document.getElementById('btnAddProfile');
+    button.disabled=true;
     try {
       await withCalorieLock(()=>{
         checkProfileSnapshot();
+        if(owner!==activeProfile || profiles.includes(v))throw Error('플랜 목록이 바뀌었어요.');
+        const next=profiles.concat(v);
         const calorieOp=calorieLifecycleOperation(v,null);
         if(calorieOp)storeFullRestore([{key:PROFILES_KEY,value:next},calorieOp]);
         else if(!writeJSON(PROFILES_KEY,next))throw Error('저장 실패');
         profiles=next;
       });
     } catch(error) { showStorageError('profileActionHint');return; }
+    finally { button.disabled=false; }
     input.value = '';
     switchProfile(v);
     renderProfileList();
@@ -6782,8 +6787,12 @@ function estimateSession(day) {
   document.getElementById('btnRenameProfile').addEventListener('click', async function () {
     var input = document.getElementById('renameProfileName');
     try {
-      const name=input.value;
-      if(await withCalorieLock(()=>{checkProfileSnapshot();return renameActiveProfile(name);}))setProfileEditor(null);
+      const name=input.value, owner=activeProfile;
+      if(await withCalorieLock(()=>{
+        checkProfileSnapshot();
+        if(owner!==activeProfile)throw Error('활성 플랜이 바뀌었어요.');
+        return renameActiveProfile(name);
+      }))setProfileEditor(null);
     } catch(error) { document.getElementById('profileActionHint').textContent=error.message; }
   });
 

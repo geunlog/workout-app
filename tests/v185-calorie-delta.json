@@ -70,7 +70,7 @@
     },
     {
       "before": "          var next=profiles.filter(function(p){return p!==name;});\n          var operations=profileStorageBases().map(function(base){return {key:keyFor(base,name),remove:true};});\n          operations.push({key:PROFILES_KEY,value:next});\n          if(!storageTransaction(operations)){showStorageError('profileActionHint');return;}\n          profiles=next;renderProfileList();showToast('플랜과 해당 데이터 삭제 완료');\n",
-      "after": "          try {\n            await withCalorieLock(()=>{\n              checkProfileSnapshot();\n              const next=profiles.filter(p=>p!==name);\n              const operations=profileStorageBases().map(base=>({key:keyFor(base,name),remove:true}));\n              const calorieOp=calorieLifecycleOperation(name,null);\n              if(calorieOp)operations.push(calorieOp);\n              operations.push({key:PROFILES_KEY,value:next});\n              if(!(calorieOp?storeFullRestore(operations):storageTransaction(operations)))throw Error('삭제 실패');\n              profiles=next;renderProfileList();showToast('플랜과 해당 데이터 삭제 완료');\n            });\n          } catch(error) { showStorageError('profileActionHint'); }\n"
+      "after": "          try {\n            await withCalorieLock(()=>{\n              checkProfileSnapshot();\n              if(name===activeProfile || profiles.length<=1 || !profiles.includes(name))return;\n              const next=profiles.filter(p=>p!==name);\n              const operations=profileStorageBases().map(base=>({key:keyFor(base,name),remove:true}));\n              const calorieOp=calorieLifecycleOperation(name,null);\n              if(calorieOp)operations.push(calorieOp);\n              operations.push({key:PROFILES_KEY,value:next});\n              if(!(calorieOp?storeFullRestore(operations):storageTransaction(operations)))throw Error('삭제 실패');\n              profiles=next;renderProfileList();showToast('플랜과 해당 데이터 삭제 완료');\n            });\n          } catch(error) { showStorageError('profileActionHint'); }\n"
     },
     {
       "before": "",
@@ -85,8 +85,8 @@
       "after": "  document.getElementById('btnAddProfile').addEventListener('click', async function () {\n"
     },
     {
-      "before": "    if(!writeJSON(PROFILES_KEY,next)){showStorageError('profileActionHint');return;}\n    profiles = next;\n",
-      "after": "    try {\n      await withCalorieLock(()=>{\n        checkProfileSnapshot();\n        const calorieOp=calorieLifecycleOperation(v,null);\n        if(calorieOp)storeFullRestore([{key:PROFILES_KEY,value:next},calorieOp]);\n        else if(!writeJSON(PROFILES_KEY,next))throw Error('저장 실패');\n        profiles=next;\n      });\n    } catch(error) { showStorageError('profileActionHint');return; }\n"
+      "before": "    var next = profiles.concat(v);\n    if(!writeJSON(PROFILES_KEY,next)){showStorageError('profileActionHint');return;}\n    profiles = next;\n",
+      "after": "    const owner=activeProfile, button=document.getElementById('btnAddProfile');\n    button.disabled=true;\n    try {\n      await withCalorieLock(()=>{\n        checkProfileSnapshot();\n        if(owner!==activeProfile || profiles.includes(v))throw Error('플랜 목록이 바뀌었어요.');\n        const next=profiles.concat(v);\n        const calorieOp=calorieLifecycleOperation(v,null);\n        if(calorieOp)storeFullRestore([{key:PROFILES_KEY,value:next},calorieOp]);\n        else if(!writeJSON(PROFILES_KEY,next))throw Error('저장 실패');\n        profiles=next;\n      });\n    } catch(error) { showStorageError('profileActionHint');return; }\n    finally { button.disabled=false; }\n"
     },
     {
       "before": "  document.getElementById('btnRenameProfile').addEventListener('click', function () {\n",
@@ -94,7 +94,7 @@
     },
     {
       "before": "    if (renameActiveProfile(input.value)) setProfileEditor(null);\n",
-      "after": "    try {\n      const name=input.value;\n      if(await withCalorieLock(()=>{checkProfileSnapshot();return renameActiveProfile(name);}))setProfileEditor(null);\n    } catch(error) { document.getElementById('profileActionHint').textContent=error.message; }\n"
+      "after": "    try {\n      const name=input.value, owner=activeProfile;\n      if(await withCalorieLock(()=>{\n        checkProfileSnapshot();\n        if(owner!==activeProfile)throw Error('활성 플랜이 바뀌었어요.');\n        return renameActiveProfile(name);\n      }))setProfileEditor(null);\n    } catch(error) { document.getElementById('profileActionHint').textContent=error.message; }\n"
     },
     {
       "before": "",
@@ -204,7 +204,7 @@
     },
     {
       "before": "const ASSET_HASHES = {\"index.html\":\"7cc1467b4845d71b0f21fa87453039462f666259cd056aa6b3ab64a9fd518d83\",\"app.js\":\"d9f6b2b208b24ee6bfc2e274e38247a401b8d2875ce7f820149351a17b2048de\",\"style.css\":\"f317d20df68c8cf2562207d13ac5e62daa348ddd006f16d49a2cd945446a8dc6\"};\n",
-      "after": "const ASSET_HASHES = {\"index.html\":\"ac77b1f33269be5ca0fc1214b03868e1376af3b4ebe10eb56df6f2ca6e24b59b\",\"app.js\":\"45225217b2551006ff4d1d3a536c922ed336e631241b625d26520a151461e3ef\",\"style.css\":\"ae4339889f9f1d5be527c0b7188d674643bbad8c46241179cfc72fdad52d57e2\"};\n"
+      "after": "const ASSET_HASHES = {\"index.html\":\"ac77b1f33269be5ca0fc1214b03868e1376af3b4ebe10eb56df6f2ca6e24b59b\",\"app.js\":\"e238789f3fd6a5e6ee09c0fdf138206bb6973879037ecdccd722c240f8e0c120\",\"style.css\":\"ae4339889f9f1d5be527c0b7188d674643bbad8c46241179cfc72fdad52d57e2\"};\n"
     }
   ]
 }
