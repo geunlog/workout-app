@@ -39,7 +39,13 @@ if(oldVersion==='184'){
   const today=await page.evaluate(()=>CaloriePlan.today());
   await page.locator('#btnSettings').click();
   const goals=page.locator('#calorieGoalForm');
-  await goals.locator('[name=startDate]').fill(today);
+  if(await goals.locator('[data-goal-date]').count()){
+    await goals.locator('[data-goal-date]').click();
+    const calendar=page.getByRole('dialog',{name:'적용 시작일 선택'});
+    await calendar.locator('[data-today]').click();
+    await calendar.locator('[data-apply]').click();
+    assert.equal(await goals.locator('[name=startDate]').inputValue(),today);
+  }else await goals.locator('[name=startDate]').fill(today);
   await goals.locator('[name=training]').fill('2900');
   await goals.locator('[name=rest]').fill('2500');
   await goals.getByRole('button',{name:'목표 저장'}).click();
@@ -53,7 +59,7 @@ if(oldVersion==='184'){
   assert.equal(analysis.days.at(-1).calorieTargetKcal,2900);
   assert.equal(analysis.days.at(-1).actualIntakeKcal,null);
   assert.deepEqual(errors,[]);
-  console.log('PASS v184 to v185 update, offline calorie goal save, reload and analysis download');
+  console.log(`PASS v${oldVersion} to v${targetVersion} update, offline calorie goal save, reload and analysis download`);
 }
 }catch(e){if(page)await page.screenshot({path:path.join(out,'pwa-failure.png'),fullPage:true}).catch(()=>{});throw e;}finally{if(context)await context.close();await new Promise(r=>server.close(r));fs.rmSync(profile,{recursive:true,force:true});}
 if(!process.env.PWA_BASELINE){
