@@ -4,6 +4,8 @@ const {chromium} = require('playwright');
 const baseline = 'eaafb21bede16d419431fbcd9bfccd05dd2d742d';
 const files = ['index.html', 'app.js', 'style.css', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 const previous = new Map(files.map(name => [name, execFileSync('git', ['show', baseline + ':' + name])]));
+const v185 = '5f277af1534c18485ec41d56eca5501630c42ce8';
+const previousSettings = new Map(files.map(name => [name, execFileSync('git', ['show', v185 + ':' + name])]));
 const key = 'geunlog-calorie-plan-v1', legacyKey = 'geunlog-body-v1', overlayKey = 'geunlog-body-overlay-v1';
 const logKey = 'bulk-routine-log-v1';
 const out = 'test-results';
@@ -13,7 +15,7 @@ const server = http.createServer((req, res) => {
   const old = url.pathname.startsWith('/v184/');
   const file = url.pathname.split('/').at(-1) || 'index.html';
   if (!files.includes(file)) { res.writeHead(404).end(); return; }
-  let bytes = old ? previous.get(file) : fs.readFileSync(file);
+  let bytes = old ? previous.get(file) : url.pathname.startsWith('/v185/') ? previousSettings.get(file) : fs.readFileSync(file);
   if (file === 'app.js' && url.searchParams.has('test')) {
     bytes = bytes.toString().replace('  function committedWeek() {',
       '  window.calorieTests={analysisSnapshot,allProfilesSnapshot,transferSnapshot,importTransfer};\n  function committedWeek() {');
@@ -57,7 +59,13 @@ const getDay = (exported, date) => exported.days.find(day=>day.date===date);
 const goalForm = page => page.locator('#calorieGoalForm');
 async function setGoal(page, date, training, rest) {
   const form = goalForm(page);
-  await form.locator('[name=startDate]').fill(date);
+  await form.locator('[data-goal-date]').click();
+  const calendar=page.getByRole('dialog',{name:'적용 시작일 선택'});
+  const [year,month]=date.split('-');
+  await calendar.locator('[data-year]').selectOption(year);
+  await calendar.locator('[data-month]').selectOption(String(Number(month)-1));
+  await calendar.locator('[data-day="'+date+'"]').click();
+  await calendar.locator('[data-apply]').click();
   await form.locator('[name=training]').fill(training);
   await form.locator('[name=rest]').fill(rest);
   await form.getByRole('button', {name:'목표 저장'}).click();
@@ -185,7 +193,7 @@ async function syntheticPreview(browser, origin, width) {
     assert.equal(JSON.parse(beforeExportOverlay).previousDayMeals['2026-12-04'].kcalAbs,300);
 
     await page.locator('#btnSettings').click();
-    await page.locator('.settings-export-section.calorie-settings').screenshot({path:out+'/calorie-after-export-'+width+'.png'});
+    await page.locator('.settings-data-card.calorie-settings').screenshot({path:out+'/calorie-after-export-'+width+'.png'});
     const analysis = await downloadAnalysis(page);
     assert.deepEqual(analysis,await snapshot(page));
     assert.deepEqual(analysis.period,{start:'2026-11-07',end:'2026-12-04'});
@@ -290,6 +298,101 @@ async function syntheticPreview(browser, origin, width) {
     assert.equal(JSON.parse(await read(page,overlayKey)).previousDayMeals['2026-12-04'].status,'cleared');
 
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+    await page.locator('#btnSettings').click();
+    const goals=page.locator('.calorie-settings[aria-label]');
+    if(!await goals.locator('details').evaluate(el=>el.open))await goals.locator('summary').click();
+    const dateTrigger=goalForm(page).locator('[data-goal-date]');
+    const selectedBefore=await goalForm(page).locator('[name=startDate]').inputValue();
+    await dateTrigger.click();
+    const picker=page.getByRole('dialog',{name:'적용 시작일 선택'});
+    await picker.locator('[data-next]').click();
+    await picker.locator('[data-day="2027-01-01"]').click();
+    await picker.screenshot({path:out+'/v186-date-'+width+'.png'});
+    await page.keyboard.press('Escape');
+    await picker.waitFor({state:'detached'});
+    assert.equal(await goalForm(page).locator('[name=startDate]').inputValue(),selectedBefore);
+    assert(await dateTrigger.evaluate(el=>document.activeElement===el));
+    await goals.getByRole('button',{name:'2026-12-04 목표 수정'}).click();
+    assert(await dateTrigger.isDisabled());
+    assert.equal(await goalForm(page).locator('[name=training]').inputValue(),'2800');
+    await goalForm(page).getByRole('button',{name:'수정 취소'}).click();
+    assert(await dateTrigger.isEnabled());
+    const deletionKey='geunlog-calorie-goal-deletions-v1';
+    const legacyCalorie=await read(page,key), bodyBeforeDelete=await read(page,legacyKey),
+      overlayBeforeDelete=await read(page,overlayKey);
+    const priorSettings=await context.newPage();
+    await priorSettings.clock.setFixedTime(clock);
+    await priorSettings.goto(origin+'/v185/');
+    await priorSettings.locator('#btnSettings').click();
+    await priorSettings.locator('.calorie-settings[aria-label] summary').click();
+    await priorSettings.locator('.calorie-settings[aria-label]').screenshot({path:out+'/v185-settings-goals-'+width+'.png'});
+    await priorSettings.locator('#btnDataExportAll').locator('xpath=ancestor::div[contains(@class,"settings-card")]').screenshot({path:out+'/v185-settings-backup-'+width+'.png'});
+    await goals.screenshot({path:out+'/v186-settings-goals-'+width+'.png'});
+    const remove=goals.getByRole('button',{name:'2026-12-04 목표 삭제'});
+    await remove.click();
+    const deletion=page.getByRole('dialog',{name:'칼로리 목표 삭제'});
+    await assertText(deletion,'2026-12-01');
+    await deletion.screenshot({path:out+'/v186-delete-'+width+'.png'});
+    await deletion.getByRole('button',{name:'취소'}).click();
+    assert.equal(await read(page,deletionKey),null);
+    await remove.click();
+    await deletion.getByRole('button',{name:'목표 삭제'}).click();
+    await assertText(page.locator('#calorieGoalStatus'),'삭제했어요');
+    assert.equal(await read(page,key),legacyCalorie);
+    assert.equal(await read(page,legacyKey),bodyBeforeDelete);
+    assert.equal(await read(page,overlayKey),overlayBeforeDelete);
+    assert.equal(getDay(await snapshot(page),'2026-12-04').calorieTargetKcal,2600);
+    assert.deepEqual((await page.evaluate(()=>calorieTests.allProfilesSnapshot())).calorieGoals.deletedDates,['2026-12-04']);
+    const oldForm=goalForm(priorSettings);
+    await oldForm.locator('[name=startDate]').fill('2026-12-04');
+    await oldForm.locator('[name=training]').fill('3100');
+    await oldForm.locator('[name=rest]').fill('2500');
+    await oldForm.getByRole('button',{name:'목표 저장'}).click();
+    const legacyConfirm=priorSettings.getByRole('dialog',{name:'목표 적용 기간 확인'});
+    await legacyConfirm.getByRole('button',{name:'목표 적용'}).click();
+    await assertText(priorSettings.locator('#calorieGoalStatus'),'칼로리 목표를 저장했어요');
+    await priorSettings.close();
+    await page.evaluate(backup=>calorieTests.importTransfer(backup),single);
+    assert.equal(getDay(await snapshot(page),'2026-12-04').calorieTargetKcal,2600);
+    for(const [id,label] of [['btnDataExportAll','backup'],['btnAnalysisExport','analysis'],['btnRecordExport','share']]){
+      const card=page.locator('#'+id).locator('xpath=ancestor::*[contains(@class,"settings-data-card")]');
+      if(label==='share'&&!await card.evaluate(el=>el.open))await card.locator('summary').click();
+      await card.screenshot({path:out+'/v186-'+label+'-'+width+'.png'});
+    }
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+    console.log('PASS '+width+'px v186 picker cancel/focus, history edit/cancel, delete/cancel, export tombstone, old restore and delayed legacy write');
+    await page.reload();
+    await page.locator('#btnSettings').click();
+    if(!await goals.locator('details').evaluate(el=>el.open))await goals.locator('summary').click();
+    const first=goals.getByRole('button',{name:'2026-12-01 목표 삭제'});
+    await first.click();
+    await assertText(deletion,'목표 미설정');
+    await page.evaluate(deleteKey=>{
+      const original=Storage.prototype.setItem;
+      window.restoreDeleteWrite=()=>{Storage.prototype.setItem=original;};
+      Storage.prototype.setItem=function(key,value){
+        if(key===deleteKey)throw new DOMException('합성 저장 공간 부족','QuotaExceededError');
+        return original.call(this,key,value);
+      };
+    },deletionKey);
+    await deletion.getByRole('button',{name:'목표 삭제'}).click();
+    await assertText(page.locator('#calorieGoalStatus'),'합성 저장 공간 부족');
+    await page.evaluate(()=>window.restoreDeleteWrite());
+    assert.deepEqual(JSON.parse(await read(page,deletionKey)),['2026-12-04']);
+    await first.click();
+    await deletion.getByRole('button',{name:'목표 삭제'}).click();
+    await assertText(page.locator('#calorieGoalStatus'),'삭제했어요');
+    assert.equal(getDay(await snapshot(page),'2026-12-04').calorieTargetKcal,null);
+    const deletedBackup=await page.evaluate(()=>calorieTests.transferSnapshot());
+    assert.deepEqual(deletedBackup.calorieGoals.deletedDates,['2026-12-04','2026-12-01']);
+    await setGoal(page,'2026-12-04','2750','2550');
+    await assertText(page.locator('#calorieGoalStatus'),'저장했어요');
+    assert.deepEqual(JSON.parse(await read(page,deletionKey)),['2026-12-01']);
+    assert.equal(getDay(await snapshot(page),'2026-12-04').calorieTargetKcal,2550);
+    const conflict=await page.evaluate(async data=>{
+      try{await calorieTests.importTransfer(data);return '';}catch(error){return error.message;}
+    },deletedBackup);
+    assert.match(conflict,/목표가 백업에서 삭제된 상태/);
     assert.deepEqual(errors,[]);
     console.log('PASS '+width+'px actual v184/v185 settings/calendar; delayed v184 meal, KST, export schema/real zero, quota rollback, v1 restore, exception clear');
   } finally { await context.close(); }
