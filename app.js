@@ -6624,7 +6624,7 @@ function estimateSession(day) {
       if (event.storageArea !== localStorage) return;
       if (event.key === null || event.key === PROFILES_KEY) client.lifecycle(true);
       else if (event.key === ACTIVE_PROFILE_KEY) client.lifecycle();
-      else if (event.key === GeunLogDrive.stopKey || event.key === GeunLogDrive.invalidKey) client.refresh();
+      else if (event.key === GeunLogDrive.stopKey || event.key === GeunLogDrive.invalidKey) client.externalStop();
       else if (relevant(event.key)) client.schedule();
     });
     window.addEventListener('online', client.refresh);

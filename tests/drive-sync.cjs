@@ -129,6 +129,11 @@ async function consent(tab) {
   assert.equal(b.state().code,'remote');
   assert.equal(f.remote.writes.length,4);
   b.client.disconnect();
+  const reconnect=b.client.authorize();
+  b.client.refresh();
+  await reconnect;
+  assert.equal(b.state().code,'consent');
+  b.client.disconnect();
   await b.client.sync();
   f.remote.account='other';
   await b.client.authorize();

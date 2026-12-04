@@ -108,7 +108,7 @@ const GeunLogDrive = (() => {
 
   function controller({storage, locks, drive, identity, profile, snapshot, sourceStamp, online,
       render = () => {}, clock = Date.now, uuid = () => crypto.randomUUID()}) {
-    let token, selected, operation, timer, failures = 0, stopped = false, terminal = false;
+    let token, selected, operation, timer, failures = 0, stopped = false, terminal = false, authorizing = false;
     const read = () => {
       const raw = storage.getItem(key);
       if (raw === null) return null;
@@ -157,6 +157,7 @@ const GeunLogDrive = (() => {
       operation?.abort();
       const attempt = new AbortController();
       operation = attempt;
+      authorizing = true;
       try {
         if (!online()) fail('offline');
         if (!locks?.request) fail('unsupported');
@@ -173,6 +174,8 @@ const GeunLogDrive = (() => {
         view('consent');
       } catch (error) {
         if (!attempt.signal.aborted) view(error.driveCode || 'auth');
+      } finally {
+        if (operation === attempt) authorizing = false;
       }
     }
     async function confirm() {
@@ -312,6 +315,7 @@ const GeunLogDrive = (() => {
     }
     function disconnect() { try { invalidate(); } catch { view('failed'); } }
     function refresh() {
+      if (authorizing || selected) return;
       try {
         const b = read();
         if (!b || halted(b) || invalid(b)) {
@@ -327,7 +331,14 @@ const GeunLogDrive = (() => {
         if (currentToken() && online()) schedule();
       } catch { view('failed'); }
     }
-    return {authorize, confirm, sync, schedule, lifecycle, disconnect, refresh};
+    function externalStop() {
+      clearTimeout(timer);
+      operation?.abort();
+      token = selected = null;
+      authorizing = false;
+      refresh();
+    }
+    return {authorize, confirm, sync, schedule, lifecycle, disconnect, refresh, externalStop};
   }
 
   function googleIdentity(clientId) {
