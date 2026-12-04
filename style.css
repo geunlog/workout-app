@@ -3639,3 +3639,10 @@ dialog.body-dialog{inset:auto 0!important;top:var(--body-dialog-center,50%)!impo
 .settings-data-card .transfer-actions{flex-wrap:wrap}
 .settings-data-card label + button,.settings-data-card summary + button{margin-top:8px}
 .data-confirm-message{white-space:pre-line}
+
+.drive-sync-card p { margin: 0 0 8px; line-height: 1.55; overflow-wrap: anywhere; }
+.drive-sync-card [data-drive-status] { font-weight: 700; }
+.drive-sync-card [data-drive-details]:empty { display: none; }
+.drive-sync-card .transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.drive-sync-card .btn-reset { min-height: 44px; }
+.drive-sync-card [hidden] { display: none !important; }

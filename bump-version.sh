@@ -21,8 +21,9 @@ html=replaceOne(html,/앱 버전 \d+ · \d{4}-\d{2}-\d{2}/g,`앱 버전 ${versio
 html=replaceOne(html,/href="style\.css(?:\?v=\d+)?"/g,`href="style.css?v=${version}"`,'CSS 주소');
 html=replaceOne(html,/src="app\.js(?:\?v=\d+)?"/g,`src="app.js?v=${version}"`,'JS 주소');
 sw=replaceOne(sw,/const CACHE_NAME = CACHE_PREFIX \+ 'v\d+-release-\d+';/g,`const CACHE_NAME = CACHE_PREFIX + 'v${version}-release-${version}';`,'캐시 버전');
+html=replaceOne(html,/<script src="drive-sync\.js(?:\?v=\d+)?"><\/script>/g,`<script src="drive-sync.js?v=${version}"></script>`,'Drive JS 주소');
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
-const hashes={'index.html':hash(html),'app.js':hash(fs.readFileSync(path.join(dir,'app.js'))),'style.css':hash(fs.readFileSync(path.join(dir,'style.css')))};
+const hashes={'index.html':hash(html),'app.js':hash(fs.readFileSync(path.join(dir,'app.js'))),'style.css':hash(fs.readFileSync(path.join(dir,'style.css'))),'drive-sync.js':hash(fs.readFileSync(path.join(dir,'drive-sync.js')))};
 sw=replaceOne(sw,/const ASSET_HASHES = \{[^\n]*\};/g,`const ASSET_HASHES = ${JSON.stringify(hashes)};`,'파일 해시');
 const originals=[fs.readFileSync(htmlPath),fs.readFileSync(swPath)];
 try{

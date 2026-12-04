@@ -1,0 +1,369 @@
+/* GeunLog Drive sync. Live activation requires a separately reviewed source change. */
+const GeunLogDrive = (() => {
+  'use strict';
+  const liveRelease = null;
+  const scope = 'https://www.googleapis.com/auth/drive.file';
+  const fileName = 'GeunLog_분석용.json';
+  const key = 'geunlog-drive-binding-v1';
+  const stopKey = 'geunlog-drive-stopped-v1';
+  const invalidKey = 'geunlog-drive-invalid-binding-v1';
+  const fields = 'id,name,mimeType,ownedByMe,owners(permissionId),parents,driveId,trashed,shared,capabilities(canEdit),appProperties,sha256Checksum,version';
+  const codes = {
+    off: '꺼짐', consent: '전송 동의 필요', auth: '재인증 필요', ready: '변경사항 대기',
+    offline: '오프라인 · 로컬에만 저장됨', done: '동기화 완료', busy: '동기화 중',
+    binding: '연결한 계정과 플랜을 확인해주세요.', remote: '파일 또는 권한 확인 필요',
+    race: '파일이 외부에서 바뀌었어요. 동기화를 중지했어요.', retry: '잠시 후 다시 시도합니다.',
+    failed: '동기화에 실패했어요. 로컬 기록은 계속 사용할 수 있어요.',
+    unsupported: '이 브라우저에서는 안전한 동기화를 사용할 수 없어요.'
+  };
+  function fail(code) { throw Object.assign(new Error(code), {driveCode: code}); }
+  const dayKeys = ['date', 'dayType', 'dayTypeSource', 'calorieTargetKcal', 'mealStatus',
+    'mealStatusSource', 'differenceKcal', 'calorieAssumptionKcal', 'calorieEstimateKcal', 'calculationBasis'];
+  function scalar(value) {
+    if (value === null || typeof value === 'string' || Number.isFinite(value)) return value;
+    fail('failed');
+  }
+  function payload(source) {
+    if (source?.format !== 'geunlog-analysis' || source.timezone !== 'Asia/Seoul' || source.days?.length !== 28) fail('failed');
+    return {
+      format: 'geunlog-drive-analysis', schemaVersion: 1, timezone: 'Asia/Seoul',
+      period: {start: scalar(source.period.start), end: scalar(source.period.end)},
+      days: source.days.map(day => ({
+        ...Object.fromEntries(dayKeys.map(name => [name, scalar(day[name])])),
+        actualIntakeKcal: null,
+        bodyMeasurements: day.bodyMeasurements.filter(row => row.weight != null || row.waist != null)
+          .map(row => ({time: scalar(row.time), weight: scalar(row.weight ?? null), waist: scalar(row.waist ?? null)})),
+        workoutSets: day.workoutSets.map(row => ({name: scalar(row.name), weight: scalar(row.weight ?? null), repetitions: scalar(row.repetitions ?? null)}))
+      }))
+    };
+  }
+  async function digest(value) {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  function strongValidator(value) {
+    return typeof value === 'string' && /^"[^"\r\n]+"$/.test(value);
+  }
+  function api(transport) {
+    const idPath = id => '/drive/v3/files/' + encodeURIComponent(id);
+    async function request(path, options, token, signal) {
+      const response = await transport('https://www.googleapis.com' + path, {
+        ...options, signal, cache: 'no-store', credentials: 'omit', redirect: 'error',
+        headers: {...options?.headers, Authorization: 'Bearer ' + token}
+      }).catch(() => fail('retry'));
+      if (response.ok) return {body: await response.json(), etag: response.headers.get('ETag')};
+      if (response.status === 404) return null;
+      if (response.status === 409) return {conflict: true};
+      if (response.status === 412) fail('race');
+      if (response.status === 401) fail('auth');
+      if (response.status === 429 || response.status >= 500) fail('retry');
+      if (response.status === 403) {
+        const error = await response.json().catch(() => ({}));
+        const reasons = error?.error?.errors || [];
+        if (reasons.some(item => ['rateLimitExceeded', 'userRateLimitExceeded'].includes(item.reason))) fail('retry');
+        if (reasons.some(item => item.reason === 'storageQuotaExceeded')) fail('failed');
+        fail('remote');
+      }
+      fail('failed');
+    }
+    return {
+      async account(token, signal) {
+        const res = await request('/drive/v3/about?fields=user(permissionId,emailAddress)', {}, token, signal);
+        const user = res?.body?.user;
+        if (!user?.permissionId || !user.emailAddress) fail('auth');
+        return {id: user.permissionId, label: user.emailAddress};
+      },
+      async reserve(token, signal) {
+        const res = await request('/drive/v3/files/generateIds?count=1&space=drive', {}, token, signal);
+        if (typeof res?.body?.ids?.[0] !== 'string') fail('failed');
+        return res.body.ids[0];
+      },
+      async read(id, token, signal) {
+        return request(idPath(id) + '?fields=' + encodeURIComponent(fields), {}, token, signal);
+      },
+      async permissions(id, token, signal) {
+        const query = new URLSearchParams({fields: 'nextPageToken,permissions(id,type,role,view,deleted)', includePermissionsForView: 'published'});
+        const res = await request(idPath(id) + '/permissions?' + query, {}, token, signal);
+        if (!Array.isArray(res?.body?.permissions) || res.body.nextPageToken) fail('remote');
+        return res.body.permissions;
+      },
+      async create(binding, token, signal) {
+        const res = await request('/drive/v3/files?ignoreDefaultVisibility=true&fields=id', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id: binding.fileId, name: fileName, mimeType: 'application/json',
+            appProperties: {geunlogBinding: binding.id}})
+        }, token, signal);
+        if (!res || (!res.conflict && res.body?.id !== binding.fileId)) fail('remote');
+      },
+      async update(id, etag, body, token, signal) {
+        if (!strongValidator(etag)) fail('remote');
+        const res = await request('/upload' + idPath(id) + '?uploadType=media&fields=' + encodeURIComponent(fields), {
+          method: 'PATCH', headers: {'Content-Type': 'application/json', 'If-Match': etag}, body
+        }, token, signal);
+        if (!res || res.conflict) fail('race');
+        return res;
+      }
+    };
+  }
+
+  function controller({storage, locks, drive, identity, profile, snapshot, sourceStamp, online,
+      render = () => {}, clock = Date.now, uuid = () => crypto.randomUUID()}) {
+    let token, selected, operation, timer, failures = 0, stopped = false, terminal = false;
+    const read = () => {
+      const raw = storage.getItem(key);
+      if (raw === null) return null;
+      const b = JSON.parse(raw);
+      if (b.version !== 1 || ![b.id, b.epoch, b.accountId, b.plan].every(x => typeof x === 'string' && x) ||
+          typeof b.planList !== 'string' || (b.fileId != null && typeof b.fileId !== 'string')) fail('binding');
+      return b;
+    };
+    const save = b => storage.setItem(key, JSON.stringify(b));
+    const halted = b => storage.getItem(stopKey) === b.epoch;
+    const invalid = b => storage.getItem(invalidKey) === b.id;
+    const currentToken = () => token && token.expires > clock();
+    const exclusive = action => {
+      if (!locks?.request) fail('unsupported');
+      return locks.request('geunlog-drive-sync-v1', action);
+    };
+    function view(code, binding = null) {
+      try { binding ??= read(); } catch { /* Show a generic status for unreadable configuration. */ }
+      render({code, message: codes[code], selected, binding: binding && {
+        plan: binding.plan, last: binding.last, readyFile: binding.ready && binding.fileId, stopped: halted(binding)
+      }, account: token?.account?.label ?? null});
+    }
+    function guard(binding, session) {
+      const active = profile();
+      if (stopped || session !== token || read()?.epoch !== binding.epoch || halted(binding) || invalid(binding) ||
+          session.epoch !== binding.epoch || session.account.id !== binding.accountId || active.name !== binding.plan ||
+          active.list !== binding.planList) fail('binding');
+      if (!currentToken()) fail('auth');
+      if (!online()) fail('offline');
+    }
+    function invalidate() {
+      // Write the stop marker independently of the in-flight binding write.
+      clearTimeout(timer);
+      stopped = true;
+      token = selected = null;
+      operation?.abort();
+      const binding = read();
+      if (binding) storage.setItem(stopKey, binding.epoch);
+      view('off', binding);
+    }
+    async function authorize() {
+      const intent = profile();
+      token = selected = null;
+      stopped = terminal = false;
+      clearTimeout(timer);
+      operation?.abort();
+      const attempt = new AbortController();
+      operation = attempt;
+      try {
+        if (!online()) fail('offline');
+        if (!locks?.request) fail('unsupported');
+        const access = await identity();
+        if (attempt.signal.aborted) return;
+        const account = await drive.account(access.value, attempt.signal);
+        const active = profile(), binding = read();
+        if (attempt.signal.aborted) return;
+        if (active.name !== intent.name || active.list !== intent.list ||
+            (binding && (invalid(binding) || binding.accountId !== account.id || binding.plan !== active.name ||
+              binding.planList !== active.list))) fail('binding');
+        token = {...access, account};
+        selected = {account: account.label, plan: intent.name, planList: intent.list};
+        view('consent');
+      } catch (error) {
+        if (!attempt.signal.aborted) view(error.driveCode || 'auth');
+      }
+    }
+    async function confirm() {
+      if (!selected || !currentToken() || stopped) return view('auth');
+      const intent = selected, session = token;
+      try {
+        await exclusive(() => {
+          const active = profile(), old = read();
+          if (stopped || session !== token || intent !== selected ||
+              active.name !== intent.plan || active.list !== intent.planList ||
+              (old && (old.accountId !== session.account.id || old.plan !== intent.plan ||
+                old.planList !== intent.planList))) fail('binding');
+          // A lifecycle revocation never rebinds retained file IDs to a replacement plan.
+          if (old && invalid(old)) fail('binding');
+          const epoch = uuid();
+          save({...old, version: 1, id: old?.id || uuid(), epoch,
+            accountId: session.account.id, plan: active.name, planList: active.list});
+          session.epoch = epoch;
+          selected = null;
+        });
+        schedule(0);
+      } catch (error) { view(error.driveCode || 'failed'); }
+    }
+    async function inspect(binding, session, signal) {
+      const remote = await drive.read(binding.fileId, session.value, signal);
+      guard(binding, session);
+      if (!remote) return null;
+      const f = remote.body;
+      if (f.id !== binding.fileId || f.name !== fileName || f.mimeType !== 'application/json' ||
+          f.ownedByMe !== true || f.shared !== false || f.trashed !== false || f.driveId ||
+          f.capabilities?.canEdit !== true || f.owners?.[0]?.permissionId !== binding.accountId ||
+          f.owners.length !== 1 || f.appProperties?.geunlogBinding !== binding.id ||
+          f.parents?.length !== 1 || (binding.parent && f.parents[0] !== binding.parent) ||
+          !strongValidator(remote.etag) || !f.version) fail('remote');
+      const acl = await drive.permissions(binding.fileId, session.value, signal);
+      guard(binding, session);
+      if (acl.length !== 1 || acl[0].role !== 'owner' || acl[0].type !== 'user' ||
+          acl[0].id !== binding.accountId || acl[0].view || acl[0].deleted) fail('remote');
+      return remote;
+    }
+    function acknowledge(binding, remote, contentHash) {
+      binding.hash = contentHash;
+      binding.checksum = remote.body.sha256Checksum;
+      binding.etag = remote.etag;
+      binding.remoteVersion = remote.body.version;
+      binding.last = new Date(clock()).toISOString();
+      delete binding.pending;
+      save(binding);
+    }
+    async function sync() {
+      clearTimeout(timer);
+      const session = token;
+      if (terminal || stopped || selected) return;
+      try {
+        await exclusive(async () => {
+          if (terminal) return;
+          const binding = read();
+          if (!binding || stopped || halted(binding)) return view('off', binding);
+          if (!currentToken() || session?.epoch !== binding.epoch) return view('auth', binding);
+          guard(binding, session);
+          const attempt = new AbortController();
+          operation = attempt;
+          const signal = attempt.signal;
+          const limit = setTimeout(() => attempt.abort(), 15000);
+          try {
+            view('busy', binding);
+            if (!binding.fileId) {
+              binding.fileId = await drive.reserve(session.value, signal);
+              guard(binding, session);
+              save(binding);
+            }
+            let remote = await inspect(binding, session, signal);
+            if (!remote) {
+              if (binding.ready) fail('remote');
+              await drive.create(binding, session.value, signal);
+              guard(binding, session);
+              remote = await inspect(binding, session, signal);
+              if (!remote) fail('remote');
+            }
+            if (!binding.ready) {
+              // A newly created metadata-only file may not contain anyone's uploaded content.
+              if (remote.body.sha256Checksum && remote.body.sha256Checksum !== await digest('')) fail('race');
+              guard(binding, session);
+              Object.assign(binding, {ready: true, parent: remote.body.parents[0], etag: remote.etag,
+                remoteVersion: remote.body.version, checksum: remote.body.sha256Checksum ?? null});
+              save(binding);
+            }
+            if (binding.pending && remote.body.sha256Checksum === binding.pending.wireHash) {
+              acknowledge(binding, remote, binding.pending.contentHash);
+            }
+            if (binding.etag !== remote.etag || binding.remoteVersion !== remote.body.version ||
+                binding.checksum !== (remote.body.sha256Checksum ?? null)) fail('race');
+            const stamp = sourceStamp();
+            const body = JSON.stringify(payload(await snapshot()));
+            const contentHash = await digest(body);
+            guard(binding, session);
+            if (stamp !== sourceStamp()) return schedule(0);
+            if (binding.hash === contentHash) return view('done', binding);
+            // Each wire body gets a unique marker so a lost response can be reconciled.
+            const wire = JSON.stringify({...JSON.parse(body), exportedAt: new Date(clock()).toISOString(), transferId: uuid()});
+            const wireHash = await digest(wire);
+            guard(binding, session);
+            if (stamp !== sourceStamp()) return schedule(0);
+            binding.pending = {wireHash, contentHash};
+            save(binding);
+            const updated = await drive.update(binding.fileId, remote.etag, wire, session.value, signal);
+            guard(binding, session);
+            if (updated.body.id !== binding.fileId || updated.body.sha256Checksum !== wireHash ||
+                !strongValidator(updated.etag) || !updated.body.version) fail('remote');
+            acknowledge(binding, updated, contentHash);
+            failures = 0;
+            view('done', binding);
+            if (stamp !== sourceStamp()) schedule(0);
+          } finally { clearTimeout(limit); }
+        });
+      } catch (error) {
+        if (stopped || session !== token) return;
+        const code = error.driveCode || 'failed';
+        if (code === 'auth') token = null;
+        terminal = ['remote', 'race', 'binding'].includes(code) ? code : false;
+        view(code);
+        if (code === 'retry' && failures++ < 4) schedule(Math.min(30000, 1000 * (2 ** failures)));
+      }
+    }
+    function schedule(delay = 650) {
+      if (stopped || terminal) return;
+      clearTimeout(timer);
+      timer = setTimeout(sync, delay);
+    }
+    function lifecycle(replaced = false) {
+      try {
+        const b = read();
+        if (!b && !selected && !token && !operation) return;
+        if (replaced && b) storage.setItem(invalidKey, b.id);
+        invalidate();
+      } catch { view('failed'); }
+    }
+    function disconnect() { try { invalidate(); } catch { view('failed'); } }
+    function refresh() {
+      try {
+        const b = read();
+        if (!b || halted(b) || invalid(b)) {
+          if (b && (halted(b) || invalid(b))) {
+            clearTimeout(timer);
+            operation?.abort();
+            token = selected = null;
+          }
+          return view(b && invalid(b) ? 'binding' : 'off', b);
+        }
+        if (terminal) return view(terminal, b);
+        view(invalid(b) ? 'binding' : !online() ? 'offline' : !currentToken() ? 'auth' : 'ready', b);
+        if (currentToken() && online()) schedule();
+      } catch { view('failed'); }
+    }
+    return {authorize, confirm, sync, schedule, lifecycle, disconnect, refresh};
+  }
+
+  function googleIdentity(clientId) {
+    return () => new Promise((resolve, reject) => {
+      const factory = globalThis.google?.accounts?.oauth2?.initTokenClient;
+      if (!factory) return reject(new Error('auth'));
+      const client = factory({client_id: clientId, scope, include_granted_scopes: false,
+        callback(response) {
+          const scopes = (response.scope || '').trim().split(/\s+/);
+          if (response.error || !response.access_token || scopes.length !== 1 || scopes[0] !== scope ||
+              !Number.isFinite(Number(response.expires_in)) || Number(response.expires_in) <= 0) return reject(new Error('auth'));
+          resolve({value: response.access_token, expires: Date.now() + Math.max(0, Number(response.expires_in) - 30) * 1000});
+        },
+        error_callback() { reject(new Error('auth')); }
+      });
+      client.requestAccessToken({prompt: 'select_account'});
+    });
+  }
+  function production() {
+    if (!liveRelease?.browserConditionalWriteVerified || !liveRelease?.clientId ||
+        location.origin !== liveRelease.origin) return null;
+    // Load GIS only after the user opens connection setup. Token request uses a second gesture.
+    const googleUrl = 'https://accounts.google.com/gsi/client';
+    let loader;
+    return {drive: api(fetch.bind(globalThis)), identity: googleIdentity(liveRelease.clientId),
+      prepare() {
+        loader ||= new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = googleUrl;
+          script.onload = resolve;
+          script.onerror = () => {loader = null; script.remove(); reject(new Error('auth'));};
+          document.head.append(script);
+        });
+        return loader;
+      }};
+  }
+  return {payload, api, controller, googleIdentity, production, key, stopKey, invalidKey, fileName};
+})();
+if (typeof module === 'object' && module.exports) module.exports = GeunLogDrive;
