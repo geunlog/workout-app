@@ -1,0 +1,210 @@
+{
+  "app.js": [
+    {
+      "before": "",
+      "after": "/* Calendar dates are civil dates. Only the export clock is converted to KST. */\nconst CaloriePlan = (() => {\n  const key = 'geunlog-calorie-plan-v1';\n  const timezone = 'Asia/Seoul';\n  const kst = new Intl.DateTimeFormat('en-CA', {timeZone: timezone,\n    year: 'numeric', month: '2-digit', day: '2-digit'});\n  function today(clock = new Date()) {\n    const parts = Object.fromEntries(kst.formatToParts(clock).map(({type, value}) => [type, value]));\n    return parts.year + '-' + parts.month + '-' + parts.day;\n  }\n  function offset(day, days) {\n    const date = new Date(day + 'T12:00:00Z');\n    date.setUTCDate(date.getUTCDate() + days);\n    return date.toISOString().slice(0, 10);\n  }\n  function validDate(day) {\n    return typeof day === 'string' && /^\\d{4}-\\d\\d-\\d\\d$/.test(day) &&\n      Number.isFinite(Date.parse(day)) && offset(day, 0) === day;\n  }\n  function validKcal(value) {\n    return value === null || (Number.isSafeInteger(value) && value > 0);\n  }\n  function validStamp(value) {\n    return typeof value === 'string' && Number.isFinite(Date.parse(value));\n  }\n  function validDays(days) {\n    return Array.isArray(days) && days.every(day => day && validDate(day.date) &&\n      ['training', 'rest', null].includes(day.type) && validStamp(day.updatedAt)) &&\n      new Set(days.map(day => day.date)).size === days.length;\n  }\n  function validate(data) {\n    if (!data || data.version !== 1 || !Number.isSafeInteger(data.revision) || data.revision < 0 ||\n        !Array.isArray(data.goals) || !data.goals.every(goal => goal &&\n          validDate(goal.date) && validKcal(goal.training) && validKcal(goal.rest) && validStamp(goal.updatedAt)) ||\n        new Set(data.goals.map(goal => goal.date)).size !== data.goals.length ||\n        !Array.isArray(data.plans) || !data.plans.every(plan => plan && typeof plan.name === 'string' &&\n          plan.name.length > 0 && validDays(plan.days)) ||\n        new Set(data.plans.map(plan => plan.name)).size !== data.plans.length) {\n      throw Error('칼로리 설정 또는 백업 형식을 확인해주세요.');\n    }\n    return data;\n  }\n  function read(raw = localStorage.getItem(key)) {\n    return raw === null ? {version: 1, revision: 0, goals: [], plans: []} : validate(JSON.parse(raw));\n  }\n  function setDay(data, profile, date, type) {\n    let plan = data.plans.find(item => item.name === profile);\n    if (!plan) {\n      if (type === null) return;\n      plan = {name: profile, days: []};\n      data.plans.push(plan);\n    }\n    const old = plan.days.find(day => day.date === date);\n    if ((old?.type ?? null) === type) return;\n    plan.days = plan.days.filter(day => day.date !== date);\n    plan.days.push({date, type, updatedAt: new Date().toISOString()});\n  }\n  // Adding a historical goal changes the effective target until the next breakpoint.\n  function goalImpact(goals, date) {\n    const next = goals.filter(goal => goal.date > date).map(goal => goal.date).sort()[0];\n    return date + (next ? ' ~ ' + offset(next, -1) : ' 이후');\n  }\n  function summarize(date, goals, manual, sets, meals) {\n    const dayType = manual ?? (sets.length ? 'training' : 'rest');\n    const dayTypeSource = manual ? 'manual' : sets.length ? 'completed_workout' : 'no_workout_record';\n    const goal = goals.reduce((latest, item) =>\n      item.date <= date && (!latest || item.date > latest.date) ? item : latest, null);\n    const calorieTargetKcal = goal?.[dayType] ?? null;\n    // v184 keys this field by the calendar day following the actual meal.\n    const meal = meals[offset(date, 1)];\n    const explicit = meal && meal.status !== 'cleared';\n    const mealStatus = explicit ? meal.status : 'assumed_on_target';\n    const mealStatusSource = explicit ? 'user_entry' : 'no_meal_record';\n    const differenceKcal = explicit ? meal.kcalAbs : null;\n    let calorieAssumptionKcal = null, calorieEstimateKcal = null;\n    let calculationBasis = 'unavailable';\n    if (calorieTargetKcal !== null) {\n      if (!explicit) {\n        calorieAssumptionKcal = calorieTargetKcal;\n        calculationBasis = 'target_assumption';\n      } else if (differenceKcal !== null && ['over', 'under'].includes(mealStatus)) {\n        const estimate = calorieTargetKcal + (mealStatus === 'under' ? -differenceKcal : differenceKcal);\n        if (Number.isSafeInteger(estimate) && estimate >= 0) {\n          calorieEstimateKcal = estimate;\n          calculationBasis = 'difference_estimate';\n        }\n      }\n    }\n    return {date, dayType, dayTypeSource, calorieTargetKcal, mealStatus, mealStatusSource,\n      differenceKcal, calorieAssumptionKcal, calorieEstimateKcal, calculationBasis, actualIntakeKcal: null};\n  }\n  function analyze({days, clock, profile, settings, body, completed}) {\n    if (![28, 90].includes(days)) throw Error('내보낼 기간을 확인해주세요.');\n    const end = today(clock), start = offset(end, 1 - days);\n    const manual = new Map(settings.plans.find(plan => plan.name === profile)?.days.map(day => [day.date, day.type]));\n    const measurements = new Map();\n    for (const record of body.records) {\n      const date = record.at.slice(0, 10);\n      if (date < start || date > end) continue;\n      const {at, weight, waist, muscle, fatPercent, fatMass, note, device} = record;\n      if (!measurements.has(date)) measurements.set(date, []);\n      measurements.get(date).push({date, time: at.slice(11), weight, waist, muscle, fatPercent, fatMass,\n        note: note || null, device: device || null});\n    }\n    return {\n      format: 'geunlog-analysis', schemaVersion: 1, exportedAt: clock.toISOString(), timezone,\n      period: {start, end}, activePlan: profile,\n      units: {energy: 'kcal', weight: 'kg', waist: 'cm', fatPercent: '%', repetitions: '회', sets: '세트',\n        steps: '걸음', cardioDuration: '분'},\n      days: Array.from({length: days}, (_, i) => {\n        const date = offset(start, i), workoutSets = completed.get(date) || [];\n        return {...summarize(date, settings.goals, manual.get(date), workoutSets, body.previousDayMeals),\n          bodyMeasurements: measurements.get(date) || [], workoutSets, steps: null, completedCardio: null};\n      })\n    };\n  }\n  return {key, today, offset, validDate, validDays, validate, read, setDay, goalImpact, summarize, analyze};\n})();\n\n"
+    },
+    {
+      "before": " meal.innerHTML='<legend>전날 식사</legend><label>섭취 목표 대비<select name=\"meal\"><option value=\"\" disabled>미입력</option><option value=\"under\">목표보다 적게</option><option value=\"within\">목표 범위</option><option value=\"over\">목표보다 많이</option><option value=\"unknown\">판단 불가</option><option value=\"cleared\">입력 지우기</option></select></label><label>차이 (kcal · 선택)<input name=\"kcal\" inputmode=\"numeric\"></label>';\n",
+      "after": " meal.innerHTML='<legend>전날 식사</legend><label>섭취 목표 대비<select name=\"meal\"><option value=\"\" disabled>미입력 · 목표대로 가정</option><option value=\"under\">목표보다 적게</option><option value=\"within\">목표 범위</option><option value=\"over\">목표보다 많이</option><option value=\"unknown\">판단 불가</option><option value=\"cleared\">입력 지우기</option></select></label><label>차이 (kcal · 선택)<input name=\"kcal\" inputmode=\"numeric\"></label>';\n"
+    },
+    {
+      "before": "function editDayMeal(root,day){\n",
+      "after": "function editDayMeal(root,day,actualDay=false){\n"
+    },
+    {
+      "before": " dialog.setAttribute('aria-label','전날 식사 수정');\n",
+      "after": " if(actualDay)dialog.querySelector('h2').textContent='식사 예외 수정';\n dialog.setAttribute('aria-label',dialog.querySelector('h2').textContent);\n"
+    },
+    {
+      "before": " dialog.querySelector('p').textContent=previousDate(day)+' 식사 · '+day+' 측정 기준';\n",
+      "after": " dialog.querySelector('p').textContent=previousDate(day)+' 식사'+(actualDay?'':' · '+day+' 측정 기준');\n"
+    },
+    {
+      "before": "",
+      "after": " if(actualDay)control.meal.querySelector('legend').textContent='식사 예외';\n"
+    },
+    {
+      "before": " dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();try{control.apply(data);await write(data);dialog.close();mount(root);}catch(err){dialog.querySelector('[data-error]').textContent=err.message;}};\n",
+      "after": " dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();try{control.apply(data);await write(data);dialog.close();mount(root);\n if(actualDay){\n  const panel=root.querySelector('.body-calorie-day');\n  if(panel){panel.open=true;panel.querySelector('[data-calorie-meal]').focus({preventScroll:true});}\n }\n }catch(err){dialog.querySelector('[data-error]').textContent=err.message;}};\n"
+    },
+    {
+      "before": "",
+      "after": " if(selectedDay)BodyTracker.paintCalorieDay?.(detail,selectedDay,data,()=>{\n  editDayMeal(root,CaloriePlan.offset(selectedDay,1),true);\n });\n"
+    },
+    {
+      "before": "      entries.set(op.key,{key:op.key,before,after:op.remove?null:JSON.stringify(op.value)});\n",
+      "after": "      entries.set(op.key,{key:op.key,before,after:op.remove?null:op.raw ?? JSON.stringify(op.value)});\n"
+    },
+    {
+      "before": "    catch(error){return {logs:[],issue:'저장소 읽기 실패 · 기록 확인 불가'};}\n",
+      "after": "    catch(error){return {logs:[],damaged:true,issue:'저장소 읽기 실패 · 기록 확인 불가'};}\n"
+    },
+    {
+      "before": "    catch(error){return {logs:[],issue:'손상된 JSON · 기록 확인 불가'};}\n    return {logs:checked.logs,issue:checked.damaged?'일부 기록 확인 불가 · 유효한 기록만 표시':checked.changed?'기록 ID 확인 필요 · 조회용 ID 사용':''};\n",
+      "after": "    catch(error){return {logs:[],damaged:true,issue:'손상된 JSON · 기록 확인 불가'};}\n    return {logs:checked.logs,damaged:checked.damaged,issue:checked.damaged?'일부 기록 확인 불가 · 유효한 기록만 표시':checked.changed?'기록 ID 확인 필요 · 조회용 ID 사용':''};\n"
+    },
+    {
+      "before": "    if(bodyStatsOpen){BodyTracker.mount(statsViewEl);return;}\n",
+      "after": "    if(bodyStatsOpen){BodyTracker.paintCalorieDay=paintCalorieDay;BodyTracker.mount(statsViewEl);return;}\n"
+    },
+    {
+      "before": "      remember(PROFILES_KEY);\n      remember(ACTIVE_PROFILE_KEY);\n",
+      "after": "      const calorieOp=calorieLifecycleOperation(oldName,nextName);\n      if(calorieOp){\n        const operations=profileStorageBases().flatMap(base=>{\n          const from=keyFor(base,oldName),to=keyFor(base,nextName);\n          const raw=localStorage.getItem(from);\n          return [{key:to,raw,remove:raw===null},{key:from,remove:true}];\n        });\n        operations.push({key:PROFILES_KEY,value:nextProfiles},{key:ACTIVE_PROFILE_KEY,value:nextName},calorieOp);\n        storeFullRestore(operations);\n      }else{\n        remember(PROFILES_KEY);\n        remember(ACTIVE_PROFILE_KEY);\n"
+    },
+    {
+      "before": "      profileStorageBases().forEach(function(base){\n        var fromKey = keyFor(base, oldName);\n        var toKey = keyFor(base, nextName);\n        if (fromKey === toKey) return;\n",
+      "after": "        profileStorageBases().forEach(function(base){\n          var fromKey = keyFor(base, oldName);\n          var toKey = keyFor(base, nextName);\n          if (fromKey === toKey) return;\n"
+    },
+    {
+      "before": "        remember(fromKey);\n        remember(toKey);\n",
+      "after": "          remember(fromKey);\n          remember(toKey);\n"
+    },
+    {
+      "before": "        var raw = localStorage.getItem(fromKey);\n        if (raw !== null) localStorage.setItem(toKey, raw);\n        else localStorage.removeItem(toKey);\n        localStorage.removeItem(fromKey);\n      });\n",
+      "after": "          var raw = localStorage.getItem(fromKey);\n          if (raw !== null) localStorage.setItem(toKey, raw);\n          else localStorage.removeItem(toKey);\n          localStorage.removeItem(fromKey);\n        });\n"
+    },
+    {
+      "before": "      localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));\n      localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(nextName));\n",
+      "after": "        localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));\n        localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(nextName));\n      }\n"
+    },
+    {
+      "before": "          var next=profiles.filter(function(p){return p!==name;});\n          var operations=profileStorageBases().map(function(base){return {key:keyFor(base,name),remove:true};});\n          operations.push({key:PROFILES_KEY,value:next});\n          if(!storageTransaction(operations)){showStorageError('profileActionHint');return;}\n          profiles=next;renderProfileList();showToast('플랜과 해당 데이터 삭제 완료');\n",
+      "after": "          try {\n            await withCalorieLock(()=>{\n              checkProfileSnapshot();\n              const next=profiles.filter(p=>p!==name);\n              const operations=profileStorageBases().map(base=>({key:keyFor(base,name),remove:true}));\n              const calorieOp=calorieLifecycleOperation(name,null);\n              if(calorieOp)operations.push(calorieOp);\n              operations.push({key:PROFILES_KEY,value:next});\n              if(!(calorieOp?storeFullRestore(operations):storageTransaction(operations)))throw Error('삭제 실패');\n              profiles=next;renderProfileList();showToast('플랜과 해당 데이터 삭제 완료');\n            });\n          } catch(error) { showStorageError('profileActionHint'); }\n"
+    },
+    {
+      "before": "",
+      "after": "  function withCalorieLock(action) {\n    // The restore journal can include both body and calorie settings.\n    return navigator.locks.request(BodyTracker.key, () => {\n      recoverBodyRestore();\n      return action();\n    });\n  }\n\n  function checkProfileSnapshot() {\n    if (JSON.stringify(readJSON(PROFILES_KEY, [])) !== JSON.stringify(profiles) ||\n        readJSON(ACTIVE_PROFILE_KEY, null) !== activeProfile) {\n      throw Error('다른 화면에서 플랜이 변경됐어요. 이 화면을 새로고침해주세요.');\n    }\n  }\n\n  function saveCalorieSettings(raw, update) {\n    return withCalorieLock(() => {\n      if (localStorage.getItem(CaloriePlan.key) !== raw) {\n        throw Error('다른 화면에서 칼로리 설정이 바뀌었어요. 다시 열어주세요.');\n      }\n      const data = CaloriePlan.read(raw);\n      if (update(data) === false) return;\n      data.revision++;\n      localStorage.setItem(CaloriePlan.key, JSON.stringify(CaloriePlan.validate(data)));\n    });\n  }\n\n  function completedSets(profile) {\n    const result = readProfileLogs(profile);\n    if (result.damaged) throw Error('운동 기록을 확인할 수 없어요. 기록 탭에서 원본 상태를 먼저 확인해주세요.');\n    const completed = new Map();\n    for (const group of result.logs) {\n      if (!completed.has(group.date)) completed.set(group.date, []);\n      for (const entry of group.entries) {\n        const validRir = logValue(entry.rir, Number.MAX_SAFE_INTEGER, false);\n        completed.get(group.date).push({name: entry.n, muscle: entry.m || null,\n          weight: statsNumber(entry.w), repetitions: statsNumber(entry.reps), rir: statsNumber(validRir)});\n      }\n    }\n    return completed;\n  }\n\n  function analysisSnapshot(days, clock = new Date()) {\n    checkProfileSnapshot();\n    return CaloriePlan.analyze({days, clock, profile: activeProfile, settings: CaloriePlan.read(),\n      body: BodyTracker.read(), completed: completedSets(activeProfile)});\n  }\n\n  function paintCalorieDay(detail, date, body, editMeal) {\n    const panel = document.createElement('details');\n    panel.className = 'body-calorie-day';\n    panel.innerHTML = '<summary>이날의 칼로리</summary><p data-calorie-result></p>' +\n      '<label>날짜 분류<select data-calorie-day><option value=\"\">자동 분류</option>' +\n      '<option value=\"training\">훈련일</option><option value=\"rest\">휴식일</option></select></label>' +\n      '<button type=\"button\" data-calorie-meal>이날 식사 예외 수정</button><p role=\"status\"></p>';\n    detail.prepend(panel);\n    const select = panel.querySelector('select'), status = panel.querySelector('[role=status]');\n    const profile = activeProfile;\n    function draw(open) {\n      const raw = localStorage.getItem(CaloriePlan.key);\n      const settings = CaloriePlan.read(raw);\n      const manual = settings.plans.find(plan => plan.name === profile)?.days.find(day => day.date === date)?.type;\n      const day = CaloriePlan.summarize(date, settings.goals, manual,\n        completedSets(profile).get(date) || [], body.previousDayMeals);\n      select.value = manual || '';\n      panel.open = open;\n      const classification = (day.dayType === 'training' ? '훈련일' : '휴식일') + ' · ' +\n        ({manual: '수동 지정', completed_workout: '저장된 웨이트 기록',\n          no_workout_record: '운동 기록 없음에 따른 자동 분류'})[day.dayTypeSource];\n      const meal = ({assumed_on_target: '목표대로 가정', under: '목표보다 적게', over: '목표보다 많이',\n        within: '목표 범위 (직접 입력)', unknown: '판단 어려움'})[day.mealStatus];\n      const difference = day.differenceKcal === null ? '' :\n        ' (' + (day.mealStatus === 'under' ? '−' : '+') + day.differenceKcal + ' kcal)';\n      const target = day.calorieTargetKcal === null ? '목표 미설정' : '목표 ' + day.calorieTargetKcal + ' kcal';\n      const estimate = day.calorieAssumptionKcal !== null ? '목표 가정값 ' + day.calorieAssumptionKcal + ' kcal' :\n        day.calorieEstimateKcal !== null ? '차이 기반 추정값 ' + day.calorieEstimateKcal + ' kcal' : '섭취 kcal 산출 불가';\n      panel.querySelector('[data-calorie-result]').textContent = [date, classification, target, meal + difference, estimate].join(' · ');\n      select.onchange = async () => {\n        const type = select.value || null;\n        select.disabled = true;\n        try {\n          await saveCalorieSettings(raw, data => {\n            checkProfileSnapshot();\n            if (activeProfile !== profile) throw Error('활성 플랜이 바뀌었어요.');\n            CaloriePlan.setDay(data, profile, date, type);\n          });\n          draw(true);\n          status.textContent = '날짜 분류를 저장했어요.';\n        } catch (error) {\n          select.value = manual || '';\n          status.textContent = error.message;\n        } finally { select.disabled = date > CaloriePlan.today(); }\n      };\n    }\n    try { draw(false); }\n    catch (error) {\n      select.disabled = true;\n      status.textContent = error.message;\n    }\n    const mealButton = panel.querySelector('button');\n    mealButton.onclick = editMeal;\n    if (date > CaloriePlan.today()) {\n      select.disabled = true;\n      mealButton.disabled = true;\n    }\n  }\n\n  function loadCalorieGoals(reset) {\n    const form = document.getElementById('calorieGoalForm');\n    const status = document.getElementById('calorieGoalStatus');\n    if (reset) { form.reset(); status.textContent = ''; }\n    const history = document.getElementById('calorieGoalHistory');\n    const submit = form.querySelector('button');\n    let raw, goals;\n    try {\n      raw = localStorage.getItem(CaloriePlan.key);\n      goals = CaloriePlan.read(raw).goals;\n    } catch (error) {\n      history.textContent = '';\n      status.textContent = error.message;\n      submit.disabled = true;\n      return;\n    }\n    submit.disabled = false;\n    history.replaceChildren();\n    for (const goal of [...goals].sort((a,b) => b.date.localeCompare(a.date))) {\n      const row = document.createElement('li');\n      const button = document.createElement('button');\n      button.type = 'button';\n      button.className = 'btn-reset';\n      button.textContent = goal.date + ' · 훈련 ' + (goal.training ?? '—') + ' / 휴식 ' + (goal.rest ?? '—') + ' kcal';\n      button.onclick = () => {\n        form.elements.startDate.value = goal.date;\n        form.elements.training.value = goal.training ?? '';\n        form.elements.rest.value = goal.rest ?? '';\n        form.elements.training.focus();\n      };\n      row.append(button);\n      history.append(row);\n    }\n    form.onsubmit = async event => {\n      event.preventDefault();\n      if (submit.disabled) return;\n      submit.disabled = true;\n      const date = form.elements.startDate.value;\n      try {\n        const parseKcal = input => {\n          if (input.validity.badInput || (input.value && (!/^\\d+$/.test(input.value) ||\n              !Number.isSafeInteger(Number(input.value)) || Number(input.value) < 1))) {\n            throw Error('목표 kcal는 양의 정수로 입력해주세요.');\n          }\n          return input.value === '' ? null : Number(input.value);\n        };\n        const training = parseKcal(form.elements.training), rest = parseKcal(form.elements.rest);\n        if (!CaloriePlan.validDate(date)) throw Error('적용 시작일을 입력해주세요.');\n        if (training === null && rest === null && !goals.some(goal => goal.date <= date)) {\n          throw Error('훈련일 또는 휴식일 목표를 입력해주세요.');\n        }\n        if ((date < CaloriePlan.today() || goals.some(goal => goal.date === date)) &&\n            !await confirmDataAction('목표 적용 기간 확인', CaloriePlan.goalImpact(goals, date) +\n              '에 적용되는 목표가 바뀌어요. 이 기간에 적용할까요?', '목표 적용')) return;\n        await saveCalorieSettings(raw, data => {\n          data.goals = data.goals.filter(goal => goal.date !== date);\n          data.goals.push({date, training, rest, updatedAt: new Date().toISOString()});\n        });\n        loadCalorieGoals(true);\n        status.textContent = '칼로리 목표를 저장했어요.';\n      } catch (error) { status.textContent = error.message; }\n      finally { submit.disabled = false; }\n    };\n  }\n\n  document.getElementById('btnAnalysisExport').onclick = () => {\n    const status = document.getElementById('analysisExportStatus');\n    try {\n      const snapshot = analysisSnapshot(Number(document.getElementById('analysisDays').value));\n      const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot, null, 2)], {type: 'application/json'}));\n      const link = document.createElement('a');\n      link.href = url;\n      link.download = 'geunlog-analysis_' + snapshot.period.start + '_' + snapshot.period.end + '.json';\n      document.body.append(link);\n      link.click();\n      link.remove();\n      setTimeout(() => URL.revokeObjectURL(url), 1000);\n      status.textContent = '분석 파일 다운로드를 요청했어요.';\n    } catch (error) { status.textContent = error.message; }\n  };\n\n"
+    },
+    {
+      "before": "  function openSettingsView(pushHistory) {\n",
+      "after": "  function openSettingsView(pushHistory) {\n    loadCalorieGoals(true);\n"
+    },
+    {
+      "before": "  document.getElementById('btnAddProfile').addEventListener('click', function () {\n",
+      "after": "  document.getElementById('btnAddProfile').addEventListener('click', async function () {\n"
+    },
+    {
+      "before": "    if(!writeJSON(PROFILES_KEY,next)){showStorageError('profileActionHint');return;}\n    profiles = next;\n",
+      "after": "    try {\n      await withCalorieLock(()=>{\n        checkProfileSnapshot();\n        const calorieOp=calorieLifecycleOperation(v,null);\n        if(calorieOp)storeFullRestore([{key:PROFILES_KEY,value:next},calorieOp]);\n        else if(!writeJSON(PROFILES_KEY,next))throw Error('저장 실패');\n        profiles=next;\n      });\n    } catch(error) { showStorageError('profileActionHint');return; }\n"
+    },
+    {
+      "before": "  document.getElementById('btnRenameProfile').addEventListener('click', function () {\n",
+      "after": "  document.getElementById('btnRenameProfile').addEventListener('click', async function () {\n"
+    },
+    {
+      "before": "    if (renameActiveProfile(input.value)) setProfileEditor(null);\n",
+      "after": "    try {\n      const name=input.value;\n      if(await withCalorieLock(()=>{checkProfileSnapshot();return renameActiveProfile(name);}))setProfileEditor(null);\n    } catch(error) { document.getElementById('profileActionHint').textContent=error.message; }\n"
+    },
+    {
+      "before": "",
+      "after": "\n  function calorieLifecycleOperation(from, to) {\n    const settings = CaloriePlan.read();\n    const plan = settings.plans.find(item => item.name === from);\n    if (!plan && (to === null || !settings.plans.some(item => item.name === to))) return null;\n    settings.plans = settings.plans.filter(item => item.name !== from && item.name !== to);\n    if (to !== null && plan) settings.plans.push({...plan, name: to});\n    settings.revision++;\n    return {key: CaloriePlan.key, value: settings};\n  }\n\n  function calorieBackup(plan, settings) {\n    const {version, goals} = settings;\n    if (goals.length) plan.calorieGoals = {version, goals};\n    return plan;\n  }\n\n  function calorieProfileBackup(profile, settings) {\n    const days = settings.plans.find(plan => plan.name === profile.name)?.days;\n    if (days?.length) profile.calorieDays = days;\n    return profile;\n  }\n\n  function validateCalorieBackup(data, backupProfiles) {\n    if (data.calorieGoals !== undefined) {\n      const {version, goals} = data.calorieGoals || {};\n      CaloriePlan.validate({version, goals, revision: 0, plans: []});\n    }\n    for (const profile of backupProfiles) {\n      if (profile.calorieDays !== undefined && !CaloriePlan.validDays(profile.calorieDays)) {\n        throw Error('백업의 날짜 분류를 확인해주세요.');\n      }\n    }\n  }\n\n  function hasCalorieBackup(data) {\n    return data.calorieGoals !== undefined ||\n      (data.version === 2 ? data.profiles : [data.profile]).some(profile => profile.calorieDays !== undefined);\n  }\n\n  function calorieRestoreOperations(data, destinations) {\n    if (!hasCalorieBackup(data)) return [];\n    const settings = CaloriePlan.read();\n    const goals = new Map(settings.goals.map(goal => [goal.date, goal]));\n    for (const goal of data.calorieGoals?.goals || []) {\n      const existing = goals.get(goal.date);\n      if (existing && (existing.training !== goal.training || existing.rest !== goal.rest)) {\n        throw Error(goal.date + ' 칼로리 목표가 현재 이력과 달라요. 두 파일의 목표를 확인해주세요.');\n      }\n      if (!existing) {\n        const {date, training, rest, updatedAt} = goal;\n        goals.set(date, {date, training, rest, updatedAt});\n      }\n    }\n    settings.goals = [...goals.values()];\n    for (const [profile, destination] of destinations) {\n      const saved = profiles.includes(destination) ? settings.plans.find(plan => plan.name === destination) : null;\n      settings.plans = settings.plans.filter(plan => plan.name !== destination);\n      if (!profile.calorieDays?.length) {\n        if(saved)settings.plans.push(saved);\n        continue;\n      }\n      const days = new Map(saved?.days.map(day => [day.date, day]));\n      for (const day of profile.calorieDays) {\n        if (days.has(day.date) && days.get(day.date).type !== day.type) {\n          throw Error(day.date + ' 날짜 분류가 현재 플랜과 달라요. 새 플랜으로 가져올 수 있어요.');\n        }\n        if (!days.has(day.date)) {\n          const {date, type, updatedAt} = day;\n          days.set(date, {date, type, updatedAt});\n        }\n      }\n      settings.plans.push({name: destination, days: [...days.values()]});\n    }\n    settings.revision++;\n    return [{key: CaloriePlan.key, value: CaloriePlan.validate(settings)}];\n  }\n\n  function calorieRestoreNotice(data) {\n    const goals = data.calorieGoals?.goals || [];\n    if (!goals.length) return '백업의 날짜 분류를 대상 플랜에 합쳐요.';\n    return '파일의 칼로리 목표와 날짜 분류를 합쳐요. ' +\n      goals.map(goal => goal.date).sort()[0] +\n      '부터 적용 목표가 달라질 수 있어요. 같은 시작일의 목표가 다르면 가져오기를 중단해요.';\n  }\n"
+    },
+    {
+      "before": "",
+      "after": "      if(data.calorieGoals!==undefined||data.profiles.some(profile=>profile.calorieDays!==undefined))validateCalorieBackup(data,data.profiles);\n"
+    },
+    {
+      "before": "",
+      "after": "    if(data.calorieGoals!==undefined||p.calorieDays!==undefined)validateCalorieBackup(data,[p]);\n"
+    },
+    {
+      "before": "    return {format:'workout-routine-transfer',version:1,exportedAt:new Date().toISOString(),athleteInfo:athleteInfo(),profile:{\n",
+      "after": "    const settings=CaloriePlan.read();\n    return calorieBackup({format:'workout-routine-transfer',version:1,exportedAt:new Date().toISOString(),athleteInfo:athleteInfo(),profile:calorieProfileBackup({\n"
+    },
+    {
+      "before": "    }};\n",
+      "after": "    },settings)},settings);\n"
+    },
+    {
+      "before": "    return {format:'workout-routine-transfer',version:2,exportedAt:new Date().toISOString(),\n",
+      "after": "    const settings=CaloriePlan.read();\n    return calorieBackup({format:'workout-routine-transfer',version:2,exportedAt:new Date().toISOString(),\n"
+    },
+    {
+      "before": "      profiles:profiles.map(profileSnapshotFor)};\n",
+      "after": "      profiles:profiles.map(name=>calorieProfileBackup(profileSnapshotFor(name),settings))},settings);\n"
+    },
+    {
+      "before": "",
+      "after": "    const owner=activeProfile, rawLog=localStorage.getItem(LOG_KEY);\n"
+    },
+    {
+      "before": "    if (!await confirmDataAction('현재 플랜에 가져오기',message,'가져오기')) return false;\n",
+      "after": "    if (!await confirmDataAction('현재 플랜에 가져오기', message +\n        (hasCalorieBackup(data) ? '\\n' + calorieRestoreNotice(data) : ''), '가져오기')) return false;\n    if(owner!==activeProfile)throw Error('활성 플랜이 변경됐어요. 다시 가져와주세요.');\n"
+    },
+    {
+      "before": "    var ok = storageTransaction([\n",
+      "after": "    const operations = [\n"
+    },
+    {
+      "before": "    ].concat(athleteRestoreOperations(data)));\n",
+      "after": "    ].concat(athleteRestoreOperations(data));\n    const ok=hasCalorieBackup(data)?await withCalorieLock(()=>{\n      checkProfileSnapshot();\n      if(owner!==activeProfile || recordDataLocked || logs!==currentLogs || localStorage.getItem(LOG_KEY)!==rawLog)throw Error('운동 기록 또는 플랜이 변경됐어요.');\n      operations.push(...calorieRestoreOperations(data,[[imported,owner]]));\n      return storeFullRestore(operations);\n    }):storageTransaction(operations);\n"
+    },
+    {
+      "before": "    var next=profiles.slice(),operations=athleteRestoreOperations(data),added=[];\n",
+      "after": "    checkProfileSnapshot();\n    var next=profiles.slice(),operations=athleteRestoreOperations(data),added=[],destinations=[];\n"
+    },
+    {
+      "before": "      next.push(name);added.push(name);\n",
+      "after": "      next.push(name);added.push(name);destinations.push([p,name]);\n"
+    },
+    {
+      "before": "",
+      "after": "    operations.push(...calorieRestoreOperations(data,destinations));\n"
+    },
+    {
+      "before": "    if(data.version===2)return navigator.locks.request(BodyTracker.key,()=>importAllProfiles(data));\n",
+      "after": "    if(data.version===2)return withCalorieLock(()=>importAllProfiles(data));\n    if(hasCalorieBackup(data))return withCalorieLock(()=>importSingleProfile(data));\n    return importSingleProfile(data);\n  }\n  function importSingleProfile(data) {\n    const hasCalories=hasCalorieBackup(data);\n    if(hasCalories)checkProfileSnapshot();\n"
+    },
+    {
+      "before": "    if(!storageTransaction(operations))throw new Error('가져오기를 저장하지 못했어요. 저장 공간을 확인해주세요.');\n",
+      "after": "    operations.push(...calorieRestoreOperations(data,[[p,name]]));\n    if(!(hasCalories?storeFullRestore(operations):storageTransaction(operations)))throw new Error('가져오기를 저장하지 못했어요. 저장 공간을 확인해주세요.');\n"
+    },
+    {
+      "before": "",
+      "after": "        if(hasCalorieBackup(data) &&\n            !await confirmDataAction('칼로리 설정 가져오기',calorieRestoreNotice(data),'계속'))return;\n"
+    }
+  ],
+  "index.html": [
+    {
+      "before": "<meta name=\"workout-app-version\" content=\"184\">\n",
+      "after": "<meta name=\"workout-app-version\" content=\"185\">\n"
+    },
+    {
+      "before": "<link rel=\"stylesheet\" href=\"style.css?v=184\">\n",
+      "after": "<link rel=\"stylesheet\" href=\"style.css?v=185\">\n"
+    },
+    {
+      "before": "",
+      "after": "    <div class=\"settings-head\">칼로리 목표</div>\n    <section class=\"settings-card calorie-settings\" aria-label=\"칼로리 목표\">\n      <form id=\"calorieGoalForm\">\n        <div class=\"calorie-fields\">\n          <label>훈련일 목표 (kcal)<input name=\"training\" type=\"number\" min=\"1\" step=\"1\" inputmode=\"numeric\"></label>\n          <label>휴식일 목표 (kcal)<input name=\"rest\" type=\"number\" min=\"1\" step=\"1\" inputmode=\"numeric\"></label>\n          <label>적용 시작일<input name=\"startDate\" type=\"date\" required></label>\n        </div>\n        <button class=\"btn-reset btn-save-now\" type=\"submit\">목표 저장</button>\n      </form>\n      <p id=\"calorieGoalStatus\" class=\"save-hint\" role=\"status\"></p>\n      <details><summary>목표 이력</summary><ul id=\"calorieGoalHistory\"></ul></details>\n    </section>\n\n"
+    },
+    {
+      "before": "",
+      "after": "    <div class=\"settings-export-section calorie-settings\">\n      <label>분석 기간 <select id=\"analysisDays\"><option value=\"28\">최근 28일</option><option value=\"90\">최근 90일</option></select></label>\n      <button class=\"btn-reset\" id=\"btnAnalysisExport\" type=\"button\">분석용 JSON 내보내기</button>\n      <p class=\"record-export-note\">훈봇 분석용 · 복원에는 사용할 수 없어요.</p>\n      <p id=\"analysisExportStatus\" class=\"save-hint\" role=\"status\"></p>\n    </div>\n"
+    },
+    {
+      "before": "      <strong>앱 버전 184 · 2026-11-27</strong>\n",
+      "after": "      <strong>앱 버전 185 · 2026-12-04</strong>\n"
+    },
+    {
+      "before": "<script src=\"app.js?v=184\"></script>\n",
+      "after": "<script src=\"app.js?v=185\"></script>\n"
+    }
+  ],
+  "style.css": [
+    {
+      "before": "",
+      "after": "\n.calorie-fields { display: grid; gap: 10px; margin-bottom: 10px; }\n.calorie-settings label, .body-calorie-day label { display: grid; gap: 4px; }\n.calorie-settings input, .calorie-settings select, .body-calorie-day select {\n  box-sizing: border-box;\n  width: 100%;\n  min-width: 0;\n  min-height: 44px;\n  font: inherit;\n}\n.calorie-settings button, .body-calorie-day button { min-height: 44px; }\n.calorie-settings ul { list-style: none; padding: 0; }\n.calorie-settings li + li { margin-top: 6px; }\n.calorie-settings details summary, .body-calorie-day summary { cursor: pointer; line-height: 44px; }\n.body-calorie-day { margin-block: 6px; }\n.body-calorie-day button { margin-top: 8px; }\n"
+    }
+  ],
+  "sw.js": [
+    {
+      "before": "const CACHE_NAME = CACHE_PREFIX + 'v184-release-184';\n",
+      "after": "const CACHE_NAME = CACHE_PREFIX + 'v185-release-185';\n"
+    },
+    {
+      "before": "const ASSET_HASHES = {\"index.html\":\"7cc1467b4845d71b0f21fa87453039462f666259cd056aa6b3ab64a9fd518d83\",\"app.js\":\"d9f6b2b208b24ee6bfc2e274e38247a401b8d2875ce7f820149351a17b2048de\",\"style.css\":\"f317d20df68c8cf2562207d13ac5e62daa348ddd006f16d49a2cd945446a8dc6\"};\n",
+      "after": "const ASSET_HASHES = {\"index.html\":\"ac77b1f33269be5ca0fc1214b03868e1376af3b4ebe10eb56df6f2ca6e24b59b\",\"app.js\":\"45225217b2551006ff4d1d3a536c922ed336e631241b625d26520a151461e3ef\",\"style.css\":\"4ee8dc73e87dda386a8a2872811595a00eee76659ba3abc905d9c5893c8ca1e7\"};\n"
+    }
+  ]
+}

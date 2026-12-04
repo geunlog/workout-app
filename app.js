@@ -1,3 +1,122 @@
+/* Calendar dates are civil dates. Only the export clock is converted to KST. */
+const CaloriePlan = (() => {
+  const key = 'geunlog-calorie-plan-v1';
+  const timezone = 'Asia/Seoul';
+  const kst = new Intl.DateTimeFormat('en-CA', {timeZone: timezone,
+    year: 'numeric', month: '2-digit', day: '2-digit'});
+  function today(clock = new Date()) {
+    const parts = Object.fromEntries(kst.formatToParts(clock).map(({type, value}) => [type, value]));
+    return parts.year + '-' + parts.month + '-' + parts.day;
+  }
+  function offset(day, days) {
+    const date = new Date(day + 'T12:00:00Z');
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+  }
+  function validDate(day) {
+    return typeof day === 'string' && /^\d{4}-\d\d-\d\d$/.test(day) &&
+      Number.isFinite(Date.parse(day)) && offset(day, 0) === day;
+  }
+  function validKcal(value) {
+    return value === null || (Number.isSafeInteger(value) && value > 0);
+  }
+  function validStamp(value) {
+    return typeof value === 'string' && Number.isFinite(Date.parse(value));
+  }
+  function validDays(days) {
+    return Array.isArray(days) && days.every(day => day && validDate(day.date) &&
+      ['training', 'rest', null].includes(day.type) && validStamp(day.updatedAt)) &&
+      new Set(days.map(day => day.date)).size === days.length;
+  }
+  function validate(data) {
+    if (!data || data.version !== 1 || !Number.isSafeInteger(data.revision) || data.revision < 0 ||
+        !Array.isArray(data.goals) || !data.goals.every(goal => goal &&
+          validDate(goal.date) && validKcal(goal.training) && validKcal(goal.rest) && validStamp(goal.updatedAt)) ||
+        new Set(data.goals.map(goal => goal.date)).size !== data.goals.length ||
+        !Array.isArray(data.plans) || !data.plans.every(plan => plan && typeof plan.name === 'string' &&
+          plan.name.length > 0 && validDays(plan.days)) ||
+        new Set(data.plans.map(plan => plan.name)).size !== data.plans.length) {
+      throw Error('칼로리 설정 또는 백업 형식을 확인해주세요.');
+    }
+    return data;
+  }
+  function read(raw = localStorage.getItem(key)) {
+    return raw === null ? {version: 1, revision: 0, goals: [], plans: []} : validate(JSON.parse(raw));
+  }
+  function setDay(data, profile, date, type) {
+    let plan = data.plans.find(item => item.name === profile);
+    if (!plan) {
+      if (type === null) return;
+      plan = {name: profile, days: []};
+      data.plans.push(plan);
+    }
+    const old = plan.days.find(day => day.date === date);
+    if ((old?.type ?? null) === type) return;
+    plan.days = plan.days.filter(day => day.date !== date);
+    plan.days.push({date, type, updatedAt: new Date().toISOString()});
+  }
+  // Adding a historical goal changes the effective target until the next breakpoint.
+  function goalImpact(goals, date) {
+    const next = goals.filter(goal => goal.date > date).map(goal => goal.date).sort()[0];
+    return date + (next ? ' ~ ' + offset(next, -1) : ' 이후');
+  }
+  function summarize(date, goals, manual, sets, meals) {
+    const dayType = manual ?? (sets.length ? 'training' : 'rest');
+    const dayTypeSource = manual ? 'manual' : sets.length ? 'completed_workout' : 'no_workout_record';
+    const goal = goals.reduce((latest, item) =>
+      item.date <= date && (!latest || item.date > latest.date) ? item : latest, null);
+    const calorieTargetKcal = goal?.[dayType] ?? null;
+    // v184 keys this field by the calendar day following the actual meal.
+    const meal = meals[offset(date, 1)];
+    const explicit = meal && meal.status !== 'cleared';
+    const mealStatus = explicit ? meal.status : 'assumed_on_target';
+    const mealStatusSource = explicit ? 'user_entry' : 'no_meal_record';
+    const differenceKcal = explicit ? meal.kcalAbs : null;
+    let calorieAssumptionKcal = null, calorieEstimateKcal = null;
+    let calculationBasis = 'unavailable';
+    if (calorieTargetKcal !== null) {
+      if (!explicit) {
+        calorieAssumptionKcal = calorieTargetKcal;
+        calculationBasis = 'target_assumption';
+      } else if (differenceKcal !== null && ['over', 'under'].includes(mealStatus)) {
+        const estimate = calorieTargetKcal + (mealStatus === 'under' ? -differenceKcal : differenceKcal);
+        if (Number.isSafeInteger(estimate) && estimate >= 0) {
+          calorieEstimateKcal = estimate;
+          calculationBasis = 'difference_estimate';
+        }
+      }
+    }
+    return {date, dayType, dayTypeSource, calorieTargetKcal, mealStatus, mealStatusSource,
+      differenceKcal, calorieAssumptionKcal, calorieEstimateKcal, calculationBasis, actualIntakeKcal: null};
+  }
+  function analyze({days, clock, profile, settings, body, completed}) {
+    if (![28, 90].includes(days)) throw Error('내보낼 기간을 확인해주세요.');
+    const end = today(clock), start = offset(end, 1 - days);
+    const manual = new Map(settings.plans.find(plan => plan.name === profile)?.days.map(day => [day.date, day.type]));
+    const measurements = new Map();
+    for (const record of body.records) {
+      const date = record.at.slice(0, 10);
+      if (date < start || date > end) continue;
+      const {at, weight, waist, muscle, fatPercent, fatMass, note, device} = record;
+      if (!measurements.has(date)) measurements.set(date, []);
+      measurements.get(date).push({date, time: at.slice(11), weight, waist, muscle, fatPercent, fatMass,
+        note: note || null, device: device || null});
+    }
+    return {
+      format: 'geunlog-analysis', schemaVersion: 1, exportedAt: clock.toISOString(), timezone,
+      period: {start, end}, activePlan: profile,
+      units: {energy: 'kcal', weight: 'kg', waist: 'cm', fatPercent: '%', repetitions: '회', sets: '세트',
+        steps: '걸음', cardioDuration: '분'},
+      days: Array.from({length: days}, (_, i) => {
+        const date = offset(start, i), workoutSets = completed.get(date) || [];
+        return {...summarize(date, settings.goals, manual.get(date), workoutSets, body.previousDayMeals),
+          bodyMeasurements: measurements.get(date) || [], workoutSets, steps: null, completedCardio: null};
+      })
+    };
+  }
+  return {key, today, offset, validDate, validDays, validate, read, setDay, goalImpact, summarize, analyze};
+})();
+
 /* Body measurements belong to the person, independently of workout plans. */
 window.BodyTracker=(function(){
 'use strict';
@@ -211,7 +330,7 @@ function rapidChanges(r,records){
 function savedToast(message){const old=document.querySelector('.body-save-toast');if(old)old.remove();const toast=document.createElement('div');toast.className='body-save-toast';toast.setAttribute('role','status');toast.textContent=message;document.body.append(toast);setTimeout(()=>toast.remove(),3500);}
 function mealInput(data,dayField){
  const meal=document.createElement('fieldset');
- meal.innerHTML='<legend>전날 식사</legend><label>섭취 목표 대비<select name="meal"><option value="" disabled>미입력</option><option value="under">목표보다 적게</option><option value="within">목표 범위</option><option value="over">목표보다 많이</option><option value="unknown">판단 불가</option><option value="cleared">입력 지우기</option></select></label><label>차이 (kcal · 선택)<input name="kcal" inputmode="numeric"></label>';
+ meal.innerHTML='<legend>전날 식사</legend><label>섭취 목표 대비<select name="meal"><option value="" disabled>미입력 · 목표대로 가정</option><option value="under">목표보다 적게</option><option value="within">목표 범위</option><option value="over">목표보다 많이</option><option value="unknown">판단 불가</option><option value="cleared">입력 지우기</option></select></label><label>차이 (kcal · 선택)<input name="kcal" inputmode="numeric"></label>';
 
  const status=meal.querySelector('select'),kcal=meal.querySelector('input');
  const updateKcal=()=>{kcal.parentElement.hidden=!['under','over'].includes(status.value);};
@@ -225,16 +344,23 @@ function mealInput(data,dayField){
   if(!old||old.status!==m.status||old.kcalAbs!==m.kcalAbs)target.previousDayMeals[day]=m;
  }};
 }
-function editDayMeal(root,day){
+function editDayMeal(root,day,actualDay=false){
  const data=read(),dialog=document.createElement('dialog');
  dialog.className='body-dialog';
  dialog.innerHTML='<form><header><h2>전날 식사 수정</h2></header><div class="body-form-scroll"><p></p><input type="hidden" name="day"><p data-error role="alert"></p></div><footer><button type="button">취소</button><button class="body-primary">저장</button></footer></form>';
- dialog.setAttribute('aria-label','전날 식사 수정');
+ if(actualDay)dialog.querySelector('h2').textContent='식사 예외 수정';
+ dialog.setAttribute('aria-label',dialog.querySelector('h2').textContent);
  const field=dialog.querySelector('input');field.value=day;
- dialog.querySelector('p').textContent=previousDate(day)+' 식사 · '+day+' 측정 기준';
+ dialog.querySelector('p').textContent=previousDate(day)+' 식사'+(actualDay?'':' · '+day+' 측정 기준');
  const control=mealInput(data,field);field.after(control.meal);
+ if(actualDay)control.meal.querySelector('legend').textContent='식사 예외';
  dialog.querySelector('[type=button]').onclick=()=>dialog.close();
- dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();try{control.apply(data);await write(data);dialog.close();mount(root);}catch(err){dialog.querySelector('[data-error]').textContent=err.message;}};
+ dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();try{control.apply(data);await write(data);dialog.close();mount(root);
+ if(actualDay){
+  const panel=root.querySelector('.body-calorie-day');
+  if(panel){panel.open=true;panel.querySelector('[data-calorie-meal]').focus({preventScroll:true});}
+ }
+ }catch(err){dialog.querySelector('[data-error]').textContent=err.message;}};
  dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal();
 }
 function editor(root,record){
@@ -398,6 +524,9 @@ function mount(root,notice=''){
  detail.innerHTML=r?dayDetail(filtered,r,baseline):'<div class="body-empty"><strong>'+esc(selectedDay||'선택한 날짜')+'</strong><p>이 날짜에 측정 기록이 없어요.</p></div>';
  if(selectedDay)detail.insertAdjacentHTML('afterbegin','<p>'+previousDate(selectedDay)+' 전날 식사 · '+mealText(data.previousDayMeals[selectedDay])+'</p>');
  if(!r&&selectedDay){const button=document.createElement('button');button.textContent='전날 식사 수정';button.onclick=()=>editDayMeal(root,selectedDay);detail.append(button);}
+ if(selectedDay)BodyTracker.paintCalorieDay?.(detail,selectedDay,data,()=>{
+  editDayMeal(root,CaloriePlan.offset(selectedDay,1),true);
+ });
  const summary=root.querySelector('.body-graph-summary');if(summary){summary.querySelector('strong').innerHTML=graphMetrics.length>1?graphMetrics.map(k=>'<span style="color:'+graphColors[k]+'">'+fields[k][0]+' '+graphValue(r?value(r,k):null,k)+'</span>').join(''):graphValue(r?value(r,metric):null,metric);summary.querySelector('small').textContent=r?r.at.replace('T',' '):(selectedDay||'날짜를 선택하세요');}
  paintCalendar();
 detail.querySelectorAll('[data-graph-edit]').forEach(button=>button.onclick=()=>editor(root,all.find(item=>item.id===button.dataset.graphEdit)));detail.querySelectorAll('[data-graph-delete]').forEach(button=>button.onclick=async()=>{const id=button.dataset.graphDelete;try{const current=read(),target=current.records.find(item=>item.id===id);if(!target)return;if(!await confirmBodyDelete(target.at.replace('T',' ')+' 측정 기록을 삭제할까요?'+(current.baseline===id?' 비교 기준도 해제돼요.':'')+'\n복원하려면 삭제 전 백업 파일이 필요해요.'))return;current.records=current.records.filter(item=>item.id!==id);if(current.baseline===id)current.baseline=null;await write(current);historySelected.delete(id);if(graphSelectedId===id){const next=dayRecords(current.records.filter(item=>(!device||item.device===device)&&value(item,metric)!=null),target.at);graphSelectedId=next.length?next[0].id:null;}mount(root,'측정 기록을 삭제했어요.');}catch(error){bodyNotice('삭제 실패: '+error.message);}});root.querySelectorAll('[data-point]').forEach(dot=>{dot.setAttribute('r',dot.dataset.point===id?'4.5':'3.5');dot.setAttribute('fill',dot.dataset.series?graphColors[dot.dataset.series]:dot.dataset.point===id?'#142e86':'#315bea');dot.setAttribute('aria-pressed',String(dot.dataset.point===id)); });const index=points.findIndex(item=>item.id===id),position=root.querySelector('[data-point-position]');if(position){position.textContent=index<0?'선택한 기록은 현재 그래프에 포함되지 않아요.':(index+1)+' / '+points.length+' · '+r.at.replace('T',' ');root.querySelector('[data-point-prev]').disabled=index<=0;root.querySelector('[data-point-next]').disabled=index<0||index===points.length-1;}
@@ -476,7 +605,7 @@ return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasu
     const entries=new Map();
     for(const op of operations){
       const before=entries.has(op.key)?entries.get(op.key).before:localStorage.getItem(op.key);
-      entries.set(op.key,{key:op.key,before,after:op.remove?null:JSON.stringify(op.value)});
+      entries.set(op.key,{key:op.key,before,after:op.remove?null:op.raw ?? JSON.stringify(op.value)});
     }
     localStorage.setItem(restoreJournalKey,JSON.stringify({version:1,entries:[...entries.values()]}));
     try{
@@ -1145,10 +1274,10 @@ return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasu
   function readProfileLogs(profile) {
     var raw,checked;
     try{raw=localStorage.getItem(keyFor('bulk-routine-log-v1',profile));}
-    catch(error){return {logs:[],issue:'저장소 읽기 실패 · 기록 확인 불가'};}
+    catch(error){return {logs:[],damaged:true,issue:'저장소 읽기 실패 · 기록 확인 불가'};}
     try{checked=validateLogRecords(raw===null?[]:JSON.parse(raw),function(r,e){return 'readonly-'+JSON.stringify([profile,r,e]);});}
-    catch(error){return {logs:[],issue:'손상된 JSON · 기록 확인 불가'};}
-    return {logs:checked.logs,issue:checked.damaged?'일부 기록 확인 불가 · 유효한 기록만 표시':checked.changed?'기록 ID 확인 필요 · 조회용 ID 사용':''};
+    catch(error){return {logs:[],damaged:true,issue:'손상된 JSON · 기록 확인 불가'};}
+    return {logs:checked.logs,damaged:checked.damaged,issue:checked.damaged?'일부 기록 확인 불가 · 유효한 기록만 표시':checked.changed?'기록 ID 확인 필요 · 조회용 ID 사용':''};
   }
   function profileLogWarningsHtml() {
     return profiles.filter(function(p){return p!==activeProfile&&profileLogIssues.has(p);}).map(function(p){return '<p class="stats-note profile-log-warning" role="status">'+statsEscape(p)+' 플랜: '+statsEscape(profileLogIssues.get(p))+' · 해당 플랜으로 전환해 원본 보호·복구 안내를 확인해주세요.</p>';}).join('');
@@ -4142,7 +4271,7 @@ return {key:OVERLAY,read,validate:validateBackup,merge,mount,fmt,value,sameMeasu
     function selectStatsTab(index,focus){bodyStatsOpen=index===1;rememberViewPreference('statsView',bodyStatsOpen?'body':'exercise');renderStats();if(focus)nav.children[index].focus();}
     nav.children[0].onclick=function(){selectStatsTab(0,false);};nav.children[1].onclick=function(){selectStatsTab(1,false);};
     nav.onkeydown=function(e){if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();selectStatsTab(e.key==='Home'?0:e.key==='End'?1:bodyStatsOpen?0:1,true);}};
-    if(bodyStatsOpen){BodyTracker.mount(statsViewEl);return;}
+    if(bodyStatsOpen){BodyTracker.paintCalorieDay=paintCalorieDay;BodyTracker.mount(statsViewEl);return;}
 
     var panelKey=keyFor('bulk-workout-panels-v1',activeProfile),panelPrefs=readJSON(panelKey,{});
     if(!panelPrefs || typeof panelPrefs!=='object' || Array.isArray(panelPrefs))panelPrefs={};
@@ -6153,25 +6282,36 @@ function estimateSession(day) {
     }
 
     try {
-      remember(PROFILES_KEY);
-      remember(ACTIVE_PROFILE_KEY);
+      const calorieOp=calorieLifecycleOperation(oldName,nextName);
+      if(calorieOp){
+        const operations=profileStorageBases().flatMap(base=>{
+          const from=keyFor(base,oldName),to=keyFor(base,nextName);
+          const raw=localStorage.getItem(from);
+          return [{key:to,raw,remove:raw===null},{key:from,remove:true}];
+        });
+        operations.push({key:PROFILES_KEY,value:nextProfiles},{key:ACTIVE_PROFILE_KEY,value:nextName},calorieOp);
+        storeFullRestore(operations);
+      }else{
+        remember(PROFILES_KEY);
+        remember(ACTIVE_PROFILE_KEY);
 
-      profileStorageBases().forEach(function(base){
-        var fromKey = keyFor(base, oldName);
-        var toKey = keyFor(base, nextName);
-        if (fromKey === toKey) return;
+        profileStorageBases().forEach(function(base){
+          var fromKey = keyFor(base, oldName);
+          var toKey = keyFor(base, nextName);
+          if (fromKey === toKey) return;
 
-        remember(fromKey);
-        remember(toKey);
+          remember(fromKey);
+          remember(toKey);
 
-        var raw = localStorage.getItem(fromKey);
-        if (raw !== null) localStorage.setItem(toKey, raw);
-        else localStorage.removeItem(toKey);
-        localStorage.removeItem(fromKey);
-      });
+          var raw = localStorage.getItem(fromKey);
+          if (raw !== null) localStorage.setItem(toKey, raw);
+          else localStorage.removeItem(toKey);
+          localStorage.removeItem(fromKey);
+        });
 
-      localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
-      localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(nextName));
+        localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
+        localStorage.setItem(ACTIVE_PROFILE_KEY, JSON.stringify(nextName));
+      }
     } catch (error) {
       touched.reverse().forEach(function(item){
         try {
@@ -6230,11 +6370,18 @@ function estimateSession(day) {
         if(!await confirmDataAction('플랜 삭제',name+' 플랜과 해당 운동기록·루틴·메모·임시 입력값을 삭제할까요? 되돌릴 수 없어요. 공통 종목과 다른 플랜은 유지돼요.','플랜 삭제',name))return;
         {
           if(name===activeProfile || profiles.length<=1)return;
-          var next=profiles.filter(function(p){return p!==name;});
-          var operations=profileStorageBases().map(function(base){return {key:keyFor(base,name),remove:true};});
-          operations.push({key:PROFILES_KEY,value:next});
-          if(!storageTransaction(operations)){showStorageError('profileActionHint');return;}
-          profiles=next;renderProfileList();showToast('플랜과 해당 데이터 삭제 완료');
+          try {
+            await withCalorieLock(()=>{
+              checkProfileSnapshot();
+              const next=profiles.filter(p=>p!==name);
+              const operations=profileStorageBases().map(base=>({key:keyFor(base,name),remove:true}));
+              const calorieOp=calorieLifecycleOperation(name,null);
+              if(calorieOp)operations.push(calorieOp);
+              operations.push({key:PROFILES_KEY,value:next});
+              if(!(calorieOp?storeFullRestore(operations):storageTransaction(operations)))throw Error('삭제 실패');
+              profiles=next;renderProfileList();showToast('플랜과 해당 데이터 삭제 완료');
+            });
+          } catch(error) { showStorageError('profileActionHint'); }
         }
       });
     });
@@ -6343,7 +6490,196 @@ function estimateSession(day) {
   var currentModeBadgeEl = document.getElementById('currentModeBadge');
   var settingsHistoryActive = false;
 
+  function withCalorieLock(action) {
+    // The restore journal can include both body and calorie settings.
+    return navigator.locks.request(BodyTracker.key, () => {
+      recoverBodyRestore();
+      return action();
+    });
+  }
+
+  function checkProfileSnapshot() {
+    if (JSON.stringify(readJSON(PROFILES_KEY, [])) !== JSON.stringify(profiles) ||
+        readJSON(ACTIVE_PROFILE_KEY, null) !== activeProfile) {
+      throw Error('다른 화면에서 플랜이 변경됐어요. 이 화면을 새로고침해주세요.');
+    }
+  }
+
+  function saveCalorieSettings(raw, update) {
+    return withCalorieLock(() => {
+      if (localStorage.getItem(CaloriePlan.key) !== raw) {
+        throw Error('다른 화면에서 칼로리 설정이 바뀌었어요. 다시 열어주세요.');
+      }
+      const data = CaloriePlan.read(raw);
+      if (update(data) === false) return;
+      data.revision++;
+      localStorage.setItem(CaloriePlan.key, JSON.stringify(CaloriePlan.validate(data)));
+    });
+  }
+
+  function completedSets(profile) {
+    const result = readProfileLogs(profile);
+    if (result.damaged) throw Error('운동 기록을 확인할 수 없어요. 기록 탭에서 원본 상태를 먼저 확인해주세요.');
+    const completed = new Map();
+    for (const group of result.logs) {
+      if (!completed.has(group.date)) completed.set(group.date, []);
+      for (const entry of group.entries) {
+        const validRir = logValue(entry.rir, Number.MAX_SAFE_INTEGER, false);
+        completed.get(group.date).push({name: entry.n, muscle: entry.m || null,
+          weight: statsNumber(entry.w), repetitions: statsNumber(entry.reps), rir: statsNumber(validRir)});
+      }
+    }
+    return completed;
+  }
+
+  function analysisSnapshot(days, clock = new Date()) {
+    checkProfileSnapshot();
+    return CaloriePlan.analyze({days, clock, profile: activeProfile, settings: CaloriePlan.read(),
+      body: BodyTracker.read(), completed: completedSets(activeProfile)});
+  }
+
+  function paintCalorieDay(detail, date, body, editMeal) {
+    const panel = document.createElement('details');
+    panel.className = 'body-calorie-day';
+    panel.innerHTML = '<summary>이날의 칼로리</summary><p data-calorie-result></p>' +
+      '<label>날짜 분류<select data-calorie-day><option value="">자동 분류</option>' +
+      '<option value="training">훈련일</option><option value="rest">휴식일</option></select></label>' +
+      '<button type="button" data-calorie-meal>이날 식사 예외 수정</button><p role="status"></p>';
+    detail.prepend(panel);
+    const select = panel.querySelector('select'), status = panel.querySelector('[role=status]');
+    const profile = activeProfile;
+    function draw(open) {
+      const raw = localStorage.getItem(CaloriePlan.key);
+      const settings = CaloriePlan.read(raw);
+      const manual = settings.plans.find(plan => plan.name === profile)?.days.find(day => day.date === date)?.type;
+      const day = CaloriePlan.summarize(date, settings.goals, manual,
+        completedSets(profile).get(date) || [], body.previousDayMeals);
+      select.value = manual || '';
+      panel.open = open;
+      const classification = (day.dayType === 'training' ? '훈련일' : '휴식일') + ' · ' +
+        ({manual: '수동 지정', completed_workout: '저장된 웨이트 기록',
+          no_workout_record: '운동 기록 없음에 따른 자동 분류'})[day.dayTypeSource];
+      const meal = ({assumed_on_target: '목표대로 가정', under: '목표보다 적게', over: '목표보다 많이',
+        within: '목표 범위 (직접 입력)', unknown: '판단 어려움'})[day.mealStatus];
+      const difference = day.differenceKcal === null ? '' :
+        ' (' + (day.mealStatus === 'under' ? '−' : '+') + day.differenceKcal + ' kcal)';
+      const target = day.calorieTargetKcal === null ? '목표 미설정' : '목표 ' + day.calorieTargetKcal + ' kcal';
+      const estimate = day.calorieAssumptionKcal !== null ? '목표 가정값 ' + day.calorieAssumptionKcal + ' kcal' :
+        day.calorieEstimateKcal !== null ? '차이 기반 추정값 ' + day.calorieEstimateKcal + ' kcal' : '섭취 kcal 산출 불가';
+      panel.querySelector('[data-calorie-result]').textContent = [date, classification, target, meal + difference, estimate].join(' · ');
+      select.onchange = async () => {
+        const type = select.value || null;
+        select.disabled = true;
+        try {
+          await saveCalorieSettings(raw, data => {
+            checkProfileSnapshot();
+            if (activeProfile !== profile) throw Error('활성 플랜이 바뀌었어요.');
+            CaloriePlan.setDay(data, profile, date, type);
+          });
+          draw(true);
+          status.textContent = '날짜 분류를 저장했어요.';
+        } catch (error) {
+          select.value = manual || '';
+          status.textContent = error.message;
+        } finally { select.disabled = date > CaloriePlan.today(); }
+      };
+    }
+    try { draw(false); }
+    catch (error) {
+      select.disabled = true;
+      status.textContent = error.message;
+    }
+    const mealButton = panel.querySelector('button');
+    mealButton.onclick = editMeal;
+    if (date > CaloriePlan.today()) {
+      select.disabled = true;
+      mealButton.disabled = true;
+    }
+  }
+
+  function loadCalorieGoals(reset) {
+    const form = document.getElementById('calorieGoalForm');
+    const status = document.getElementById('calorieGoalStatus');
+    if (reset) { form.reset(); status.textContent = ''; }
+    const history = document.getElementById('calorieGoalHistory');
+    const submit = form.querySelector('button');
+    let raw, goals;
+    try {
+      raw = localStorage.getItem(CaloriePlan.key);
+      goals = CaloriePlan.read(raw).goals;
+    } catch (error) {
+      history.textContent = '';
+      status.textContent = error.message;
+      submit.disabled = true;
+      return;
+    }
+    submit.disabled = false;
+    history.replaceChildren();
+    for (const goal of [...goals].sort((a,b) => b.date.localeCompare(a.date))) {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn-reset';
+      button.textContent = goal.date + ' · 훈련 ' + (goal.training ?? '—') + ' / 휴식 ' + (goal.rest ?? '—') + ' kcal';
+      button.onclick = () => {
+        form.elements.startDate.value = goal.date;
+        form.elements.training.value = goal.training ?? '';
+        form.elements.rest.value = goal.rest ?? '';
+        form.elements.training.focus();
+      };
+      row.append(button);
+      history.append(row);
+    }
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = true;
+      const date = form.elements.startDate.value;
+      try {
+        const parseKcal = input => {
+          if (input.validity.badInput || (input.value && (!/^\d+$/.test(input.value) ||
+              !Number.isSafeInteger(Number(input.value)) || Number(input.value) < 1))) {
+            throw Error('목표 kcal는 양의 정수로 입력해주세요.');
+          }
+          return input.value === '' ? null : Number(input.value);
+        };
+        const training = parseKcal(form.elements.training), rest = parseKcal(form.elements.rest);
+        if (!CaloriePlan.validDate(date)) throw Error('적용 시작일을 입력해주세요.');
+        if (training === null && rest === null && !goals.some(goal => goal.date <= date)) {
+          throw Error('훈련일 또는 휴식일 목표를 입력해주세요.');
+        }
+        if ((date < CaloriePlan.today() || goals.some(goal => goal.date === date)) &&
+            !await confirmDataAction('목표 적용 기간 확인', CaloriePlan.goalImpact(goals, date) +
+              '에 적용되는 목표가 바뀌어요. 이 기간에 적용할까요?', '목표 적용')) return;
+        await saveCalorieSettings(raw, data => {
+          data.goals = data.goals.filter(goal => goal.date !== date);
+          data.goals.push({date, training, rest, updatedAt: new Date().toISOString()});
+        });
+        loadCalorieGoals(true);
+        status.textContent = '칼로리 목표를 저장했어요.';
+      } catch (error) { status.textContent = error.message; }
+      finally { submit.disabled = false; }
+    };
+  }
+
+  document.getElementById('btnAnalysisExport').onclick = () => {
+    const status = document.getElementById('analysisExportStatus');
+    try {
+      const snapshot = analysisSnapshot(Number(document.getElementById('analysisDays').value));
+      const url = URL.createObjectURL(new Blob([JSON.stringify(snapshot, null, 2)], {type: 'application/json'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'geunlog-analysis_' + snapshot.period.start + '_' + snapshot.period.end + '.json';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status.textContent = '분석 파일 다운로드를 요청했어요.';
+    } catch (error) { status.textContent = error.message; }
+  };
+
   function openSettingsView(pushHistory) {
+    loadCalorieGoals(true);
     refreshBackupStatus();
     mainViewsEl.hidden = true;
     settingsViewEl.hidden = false;
@@ -6406,7 +6742,7 @@ function estimateSession(day) {
     setProfileEditor(document.getElementById('profileRenamePanel').hidden ? 'rename' : null);
   });
 
-  document.getElementById('btnAddProfile').addEventListener('click', function () {
+  document.getElementById('btnAddProfile').addEventListener('click', async function () {
     var input = document.getElementById('newProfileName');
     var hint = document.getElementById('profileActionHint');
     var v = input.value.trim();
@@ -6425,8 +6761,15 @@ function estimateSession(day) {
     }
 
     var next = profiles.concat(v);
-    if(!writeJSON(PROFILES_KEY,next)){showStorageError('profileActionHint');return;}
-    profiles = next;
+    try {
+      await withCalorieLock(()=>{
+        checkProfileSnapshot();
+        const calorieOp=calorieLifecycleOperation(v,null);
+        if(calorieOp)storeFullRestore([{key:PROFILES_KEY,value:next},calorieOp]);
+        else if(!writeJSON(PROFILES_KEY,next))throw Error('저장 실패');
+        profiles=next;
+      });
+    } catch(error) { showStorageError('profileActionHint');return; }
     input.value = '';
     switchProfile(v);
     renderProfileList();
@@ -6436,9 +6779,12 @@ function estimateSession(day) {
     showToast('새 플랜 추가 완료');
   });
 
-  document.getElementById('btnRenameProfile').addEventListener('click', function () {
+  document.getElementById('btnRenameProfile').addEventListener('click', async function () {
     var input = document.getElementById('renameProfileName');
-    if (renameActiveProfile(input.value)) setProfileEditor(null);
+    try {
+      const name=input.value;
+      if(await withCalorieLock(()=>{checkProfileSnapshot();return renameActiveProfile(name);}))setProfileEditor(null);
+    } catch(error) { document.getElementById('profileActionHint').textContent=error.message; }
   });
 
   document.getElementById('newProfileName').addEventListener('keydown', function (ev) {
@@ -6458,6 +6804,91 @@ function estimateSession(day) {
       setProfileEditor(null);
     }
   });
+
+  function calorieLifecycleOperation(from, to) {
+    const settings = CaloriePlan.read();
+    const plan = settings.plans.find(item => item.name === from);
+    if (!plan && (to === null || !settings.plans.some(item => item.name === to))) return null;
+    settings.plans = settings.plans.filter(item => item.name !== from && item.name !== to);
+    if (to !== null && plan) settings.plans.push({...plan, name: to});
+    settings.revision++;
+    return {key: CaloriePlan.key, value: settings};
+  }
+
+  function calorieBackup(plan, settings) {
+    const {version, goals} = settings;
+    if (goals.length) plan.calorieGoals = {version, goals};
+    return plan;
+  }
+
+  function calorieProfileBackup(profile, settings) {
+    const days = settings.plans.find(plan => plan.name === profile.name)?.days;
+    if (days?.length) profile.calorieDays = days;
+    return profile;
+  }
+
+  function validateCalorieBackup(data, backupProfiles) {
+    if (data.calorieGoals !== undefined) {
+      const {version, goals} = data.calorieGoals || {};
+      CaloriePlan.validate({version, goals, revision: 0, plans: []});
+    }
+    for (const profile of backupProfiles) {
+      if (profile.calorieDays !== undefined && !CaloriePlan.validDays(profile.calorieDays)) {
+        throw Error('백업의 날짜 분류를 확인해주세요.');
+      }
+    }
+  }
+
+  function hasCalorieBackup(data) {
+    return data.calorieGoals !== undefined ||
+      (data.version === 2 ? data.profiles : [data.profile]).some(profile => profile.calorieDays !== undefined);
+  }
+
+  function calorieRestoreOperations(data, destinations) {
+    if (!hasCalorieBackup(data)) return [];
+    const settings = CaloriePlan.read();
+    const goals = new Map(settings.goals.map(goal => [goal.date, goal]));
+    for (const goal of data.calorieGoals?.goals || []) {
+      const existing = goals.get(goal.date);
+      if (existing && (existing.training !== goal.training || existing.rest !== goal.rest)) {
+        throw Error(goal.date + ' 칼로리 목표가 현재 이력과 달라요. 두 파일의 목표를 확인해주세요.');
+      }
+      if (!existing) {
+        const {date, training, rest, updatedAt} = goal;
+        goals.set(date, {date, training, rest, updatedAt});
+      }
+    }
+    settings.goals = [...goals.values()];
+    for (const [profile, destination] of destinations) {
+      const saved = profiles.includes(destination) ? settings.plans.find(plan => plan.name === destination) : null;
+      settings.plans = settings.plans.filter(plan => plan.name !== destination);
+      if (!profile.calorieDays?.length) {
+        if(saved)settings.plans.push(saved);
+        continue;
+      }
+      const days = new Map(saved?.days.map(day => [day.date, day]));
+      for (const day of profile.calorieDays) {
+        if (days.has(day.date) && days.get(day.date).type !== day.type) {
+          throw Error(day.date + ' 날짜 분류가 현재 플랜과 달라요. 새 플랜으로 가져올 수 있어요.');
+        }
+        if (!days.has(day.date)) {
+          const {date, type, updatedAt} = day;
+          days.set(date, {date, type, updatedAt});
+        }
+      }
+      settings.plans.push({name: destination, days: [...days.values()]});
+    }
+    settings.revision++;
+    return [{key: CaloriePlan.key, value: CaloriePlan.validate(settings)}];
+  }
+
+  function calorieRestoreNotice(data) {
+    const goals = data.calorieGoals?.goals || [];
+    if (!goals.length) return '백업의 날짜 분류를 대상 플랜에 합쳐요.';
+    return '파일의 칼로리 목표와 날짜 분류를 합쳐요. ' +
+      goals.map(goal => goal.date).sort()[0] +
+      '부터 적용 목표가 달라질 수 있어요. 같은 시작일의 목표가 다르면 가져오기를 중단해요.';
+  }
 
   function validateTransfer(data) {
     function fail(){throw new Error('이 앱에서 내보낸 올바른 데이터 파일이 아닙니다.');}
@@ -6485,11 +6916,13 @@ function estimateSession(day) {
         names.add(one.name);
         validateProfilePayload(one,fail,text,routine);
       });
+      if(data.calorieGoals!==undefined||data.profiles.some(profile=>profile.calorieDays!==undefined))validateCalorieBackup(data,data.profiles);
       return data;
     }
     if(data.version!==1 || !data.profile)fail();
     var p=data.profile;if(!text(p.name,100))fail();
     validateProfilePayload(p,fail,text,routine);
+    if(data.calorieGoals!==undefined||p.calorieDays!==undefined)validateCalorieBackup(data,[p]);
     return data;
   }
   // v1 프로필 본문 검증 — v2의 각 프로필에도 그대로 적용한다.
@@ -6522,10 +6955,11 @@ function estimateSession(day) {
     if(p.aiProposalHistory!=null && (!Array.isArray(p.aiProposalHistory)||p.aiProposalHistory.length>12||p.aiProposalHistory.some(function(item){return !item || !['base','week'].includes(item.kind) || !item.routine || !Array.isArray(item.routine.days) || item.routine.days.length>7 || !text(item.label,100) || typeof item.savedAt!=='string';}) || JSON.stringify(p.aiProposalHistory).length>300000))fail();
   }
   function transferSnapshot() {
-    return {format:'workout-routine-transfer',version:1,exportedAt:new Date().toISOString(),athleteInfo:athleteInfo(),profile:{
+    const settings=CaloriePlan.read();
+    return calorieBackup({format:'workout-routine-transfer',version:1,exportedAt:new Date().toISOString(),athleteInfo:athleteInfo(),profile:calorieProfileBackup({
       name:activeProfile,routine:loadSavedRoutine(),pending:routineOrderPending?days:null,
       catalog:readJSON(CATALOG_KEY,catalog),logs:logs,memos:getMemos(),exerciseNotes:exerciseNotes(),draft:draft,pins:pinnedExercises(),temporaryRoutine:temporaryRoutine(),aiProposalHistory:proposalHistory()
-    }};
+    },settings)},settings);
   }
   // 10번: 활성 플랜이 아닌 플랜은 저장소에서 직접 읽어 스냅샷을 만든다.
   function profileSnapshotFor(name){
@@ -6547,9 +6981,10 @@ function estimateSession(day) {
     };
   }
   function allProfilesSnapshot(){
-    return {format:'workout-routine-transfer',version:2,exportedAt:new Date().toISOString(),
+    const settings=CaloriePlan.read();
+    return calorieBackup({format:'workout-routine-transfer',version:2,exportedAt:new Date().toISOString(),
       activeProfile:activeProfile,athleteInfo:athleteInfo(),bodyMeasurements:BodyTracker.read(),
-      profiles:profiles.map(profileSnapshotFor)};
+      profiles:profiles.map(name=>calorieProfileBackup(profileSnapshotFor(name),settings))},settings);
   }
   function backupFingerprint(profile){
     var clean=JSON.parse(JSON.stringify(profile));
@@ -6694,6 +7129,7 @@ function estimateSession(day) {
   }
 
   async function mergeRecordsIntoCurrent(data) {
+    const owner=activeProfile, rawLog=localStorage.getItem(LOG_KEY);
     var analysis = analyzeCurrentRecordMerge(data);
     var imported = data && data.profile ? data.profile : null;
 
@@ -6744,7 +7180,9 @@ function estimateSession(day) {
       '기존 운동 관리 데이터는 수정/삭제하지 않고, JSON에만 있는 운동종류만 추가합니다.\n' +
       'AI 운동 정보는 기존에 입력된 필드를 유지하고, 비어 있는 필드만 백업의 유효한 값으로 보완합니다.\n파일에 임시 루틴이 있으면 함께 복원하며, 지난 주의 임시 루틴은 활성화하지 않습니다.\n계속할까요?';
 
-    if (!await confirmDataAction('현재 플랜에 가져오기',message,'가져오기')) return false;
+    if (!await confirmDataAction('현재 플랜에 가져오기', message +
+        (hasCalorieBackup(data) ? '\n' + calorieRestoreNotice(data) : ''), '가져오기')) return false;
+    if(owner!==activeProfile)throw Error('활성 플랜이 변경됐어요. 다시 가져와주세요.');
 
     // 운동 루틴은 병합하지 않고 JSON의 루틴으로 완전히 덮어쓴다.
     var nextRoutine = JSON.parse(JSON.stringify(
@@ -6780,7 +7218,7 @@ function estimateSession(day) {
     // 과거 날짜 기록을 병합해도 최근 기록/증량 안내가 날짜 순서를 유지하도록 정렬한다.
     nextLogs.sort(function(a,b){return a.date.localeCompare(b.date);});
 
-    var ok = storageTransaction([
+    const operations = [
       {key:temporaryKey(),value:imported.temporaryRoutine || temporaryRoutine()},
       {key:temporaryPendingKey(),remove:true},
       {key:STORAGE_KEY, value:nextRoutine},
@@ -6789,7 +7227,13 @@ function estimateSession(day) {
       {key:LOG_KEY, value:nextLogs},
       {key:exerciseNotesKey(),value:mergeExerciseNotes(exerciseNotes(),imported.exerciseNotes)},
       {key:keyFor('bulk-workout-pins-v1',activeProfile),value:Array.from(new Set(pinnedExercises().concat(data.profile.pins || []))).slice(0,5)}
-    ].concat(athleteRestoreOperations(data)));
+    ].concat(athleteRestoreOperations(data));
+    const ok=hasCalorieBackup(data)?await withCalorieLock(()=>{
+      checkProfileSnapshot();
+      if(owner!==activeProfile || recordDataLocked || logs!==currentLogs || localStorage.getItem(LOG_KEY)!==rawLog)throw Error('운동 기록 또는 플랜이 변경됐어요.');
+      operations.push(...calorieRestoreOperations(data,[[imported,owner]]));
+      return storeFullRestore(operations);
+    }):storageTransaction(operations);
     if (!ok) {
       document.getElementById('dataTransferHint').textContent =
         '가져오기에 실패했어요. 저장 공간을 확인해주세요.';
@@ -6855,12 +7299,13 @@ function estimateSession(day) {
   }
   // v2(전체 플랜) 파일은 담긴 플랜을 모두 새 플랜으로 추가한다.
   function importAllProfiles(data){
-    var next=profiles.slice(),operations=athleteRestoreOperations(data),added=[];
+    checkProfileSnapshot();
+    var next=profiles.slice(),operations=athleteRestoreOperations(data),added=[],destinations=[];
     if(data.bodyMeasurements!==undefined)operations.push({key:BodyTracker.key,value:BodyTracker.merge(data.bodyMeasurements)});
     data.profiles.forEach(function(p){
       var name=p.name+' (가져옴)',suffix=2;
       while(next.includes(name)){name=p.name+' (가져옴 '+suffix+')';suffix++;}
-      next.push(name);added.push(name);
+      next.push(name);added.push(name);destinations.push([p,name]);
       operations=operations.concat(profileImportOperations(p,name));
       if(p.temporaryRoutine)operations.push({key:keyFor('bulk-workout-temporary-v1',name),value:p.temporaryRoutine});
       if(p.pending)operations.push({key:keyFor('bulk-routine-pending-v1',name),value:p.pending});
@@ -6868,12 +7313,19 @@ function estimateSession(day) {
     var shared=readJSON(CATALOG_KEY,catalog);data.profiles.forEach(function(p){shared=mergeSharedCatalog(shared,p.catalog);});
     operations.push({key:CATALOG_KEY,value:shared});
     operations.push({key:PROFILES_KEY,value:next});
+    operations.push(...calorieRestoreOperations(data,destinations));
     if(!storeFullRestore(operations))throw new Error('가져오기를 저장하지 못했어요. 저장 공간을 확인해주세요.');
     catalog=shared;profiles=next;return added;
   }
   function importTransfer(data) {
     validateTransfer(data);
-    if(data.version===2)return navigator.locks.request(BodyTracker.key,()=>importAllProfiles(data));
+    if(data.version===2)return withCalorieLock(()=>importAllProfiles(data));
+    if(hasCalorieBackup(data))return withCalorieLock(()=>importSingleProfile(data));
+    return importSingleProfile(data);
+  }
+  function importSingleProfile(data) {
+    const hasCalories=hasCalorieBackup(data);
+    if(hasCalories)checkProfileSnapshot();
     var p=data.profile,name=p.name+' (가져옴)',suffix=2;
     while(profiles.includes(name)){name=p.name+' (가져옴 '+suffix+')';suffix++;}
     var operations=[
@@ -6892,7 +7344,8 @@ function estimateSession(day) {
     if(p.pending)operations.push({key:keyFor('bulk-routine-pending-v1',name),value:p.pending});
     var shared=mergeSharedCatalog(readJSON(CATALOG_KEY,catalog),p.catalog);operations.push({key:CATALOG_KEY,value:shared});
     var next=profiles.concat(name);operations.push({key:PROFILES_KEY,value:next});
-    if(!storageTransaction(operations))throw new Error('가져오기를 저장하지 못했어요. 저장 공간을 확인해주세요.');
+    operations.push(...calorieRestoreOperations(data,[[p,name]]));
+    if(!(hasCalories?storeFullRestore(operations):storageTransaction(operations)))throw new Error('가져오기를 저장하지 못했어요. 저장 공간을 확인해주세요.');
     catalog=shared;profiles=next;return name;
   }
   var importCandidate=null;
@@ -6996,6 +7449,8 @@ function estimateSession(day) {
     dialog.querySelector('.import-choice-new').addEventListener('click', async function() {
       close(false);
       try {
+        if(hasCalorieBackup(data) &&
+            !await confirmDataAction('칼로리 설정 가져오기',calorieRestoreNotice(data),'계속'))return;
         var result = await importTransfer(importCandidate);
         importCandidate = null;
         var names = Array.isArray(result) ? result : [result];

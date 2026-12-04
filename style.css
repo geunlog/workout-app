@@ -3608,3 +3608,19 @@ dialog.body-dialog{inset:auto 0!important;top:var(--body-dialog-center,50%)!impo
 .body-dialog fieldset{min-width:0;margin:12px 0;padding:12px;border:1px solid #d4dae5;border-radius:12px}
 .body-dialog fieldset legend{padding:0 4px;font-weight:600}
 .body-dialog fieldset [hidden]{display:none}
+
+.calorie-fields { display: grid; gap: 10px; margin-bottom: 10px; }
+.calorie-settings label, .body-calorie-day label { display: grid; gap: 4px; }
+.calorie-settings input, .calorie-settings select, .body-calorie-day select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font: inherit;
+}
+.calorie-settings button, .body-calorie-day button { min-height: 44px; }
+.calorie-settings ul { list-style: none; padding: 0; }
+.calorie-settings li + li { margin-top: 6px; }
+.calorie-settings details summary, .body-calorie-day summary { cursor: pointer; line-height: 44px; }
+.body-calorie-day { margin-block: 6px; }
+.body-calorie-day button { margin-top: 8px; }
