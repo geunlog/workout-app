@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="workout-app-version" content="187">
+<meta name="workout-app-version" content="188">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#f5f6fa">
 <meta name="mobile-web-app-capable" content="yes">
@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" sizes="192x192" href="/workout-app/icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/workout-app/icon-192.png">
 <title>운동 루틴 · Light</title>
-<link rel="stylesheet" href="style.css?v=187">
+<link rel="stylesheet" href="style.css?v=188">
 
 
 </head>
@@ -141,6 +141,15 @@
         <button class="btn-reset" type="button" data-drive-disconnect hidden>연결 해제</button>
       </div>
     </section>
+    <section id="drivePilotSettings" class="settings-card settings-data-card drive-sync-card" aria-label="Google Drive 합성 파일 시험" hidden>
+      <p><strong>Google Drive 합성 파일 시험</strong></p>
+      <p>Google 계정을 확인한 뒤 내 드라이브의 새 비공개 시험 파일 하나에 합성 JSON을 씁니다. 운동·체형 기록은 전송하지 않습니다.</p>
+      <p data-drive-pilot-status role="status">시험 계정을 연결하세요.</p>
+      <div class="transfer-actions">
+        <button class="btn-reset" type="button" data-drive-pilot-connect>연결 준비</button>
+        <button class="btn-reset" type="button" data-drive-pilot-run hidden>합성 파일 시험 실행</button>
+      </div>
+    </section>
     <details class="settings-card settings-data-card">
       <summary>기록 텍스트 공유</summary>
       <p class="record-export-note">운동기록을 텍스트로 확인하고 복사합니다.</p>
@@ -163,7 +172,7 @@
 
     <div class="settings-head">앱 정보</div>
     <div class="settings-card app-version-card">
-      <strong>앱 버전 187 · 2026-12-04</strong>
+      <strong>앱 버전 188 · 2026-12-05</strong>
       <button class="btn-reset" id="btnCheckUpdate" type="button">업데이트 확인</button>
       <p id="updateStatus" class="record-export-note" role="status"></p>
     </div>
@@ -327,8 +336,8 @@
 
 <nav class="tab-bar" id="modeToggle" role="tablist"></nav>
 
-<script src="drive-sync.js?v=187"></script>
-<script src="app.js?v=187"></script>
+<script src="drive-sync.js?v=188"></script>
+<script src="app.js?v=188"></script>
 
 
 
