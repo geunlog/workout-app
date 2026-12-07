@@ -6680,13 +6680,18 @@ function estimateSession(day) {
       run.disabled = true;
       status.textContent = '합성 파일 시험 중…';
       try {
-        await GeunLogDrive.pilotTrial({...verified, drive: pilot.drive, storage: localStorage, locks: navigator.locks,
+        const versionSource = await GeunLogDrive.pilotTrial({...verified, drive: pilot.drive, storage: localStorage, locks: navigator.locks,
           report: message => {status.textContent = message;}});
-        status.textContent = '통과 · 비공개 파일, 동일 파일 갱신, 이전 쓰기 거부를 확인했습니다.';
+        status.textContent = '통과 · 비공개 파일, 동일 파일 갱신, 이전 쓰기 HTTP 412 거부를 확인했습니다. (' + versionSource + ')';
       } catch (error) {
         const messages = {
           auth: 'Google 연결이 만료됐습니다.',
-          validator: 'Drive 파일의 ETag 또는 저장 내용을 확인할 수 없습니다.',
+          'pilot-validator-v3': '갱신 뒤 v3 응답에서 강한 ETag를 읽지 못했습니다.',
+          'pilot-validator-v2': 'v3 응답과 v2 파일 메타데이터에서 사용할 강한 ETag를 읽지 못했습니다.',
+          'pilot-v2-read': 'v2 파일 메타데이터 조회가 Google Drive에서 거절됐습니다.',
+          'pilot-version-mismatch': 'v2와 v3가 다른 파일 버전을 반환해 쓰기를 중단했습니다.',
+          'pilot-checksum': '갱신 뒤 파일의 SHA-256이 시험 내용과 다릅니다.',
+          'pilot-validator-unchanged': '갱신 뒤 파일 버전 또는 ETag가 바뀌지 않았습니다.',
           'stale-accepted': 'Drive가 이전 쓰기 요청을 거부하지 않았습니다.',
           race: '파일 변경 충돌을 감지했습니다.',
           remote: '시험 파일의 소유권 또는 비공개 권한을 확인할 수 없습니다.',

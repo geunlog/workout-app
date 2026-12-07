@@ -35,7 +35,7 @@ await launch();await context.setOffline(true);await page.goto(url);assert.equal(
 await page.locator('#modeToggle button').filter({hasText:/^운동$/}).click();await page.locator('#btnRoutineEdit').click();await page.locator('#btnAiMenu').click();await openBaseChoices(page);await page.locator('#btnBaseChatGPT').click();assert.equal(await page.locator('[data-exchange-copy]').count(),1);assert.equal(await page.locator('[data-exchange-json]').count(),1);await page.locator('.ai-base-survey [data-no]').click();if(await page.locator('#btnBasePlan').count()){await page.locator('[data-ai-menu-close]').click();await page.waitForFunction(()=>!history.state?.workoutAiMenu);}await page.locator('#btnRoutineEdit').click();assert.deepEqual(await values(),before);console.log('PASS external exchange survey available offline after update, storage unchanged');
 await mutateAndRestore(backup);assert.deepEqual(errors,[]);await page.screenshot({path:path.join(out,'pwa-offline.png'),fullPage:true});console.log(`PASS real SW ${oldVersion}->${targetVersion}, persistent browser restart, cache activation, synthetic routine/active-profile/guide/draft/catalog/settings/exercise-notes/logs/profiles/temporary/backup equality (only 3 known catalog additions excluded), offline restart`);
 console.log('PASS real UI save/edit/backup restore before update and after offline restart; NOT VERIFIED: OS-installed standalone PWA, Android keyboard');
-if(oldVersion==='186' || oldVersion==='187'){
+if(['186','187','188'].includes(oldVersion)){
   assert.equal(await page.evaluate(()=>typeof GeunLogDrive),'object');
   await page.locator('#btnSettings').click();
   assert(await page.locator('[data-drive-connect]').isDisabled());
@@ -75,7 +75,7 @@ if(oldVersion==='184'){
 }
 }catch(e){if(page)await page.screenshot({path:path.join(out,'pwa-failure.png'),fullPage:true}).catch(()=>{});throw e;}finally{if(context)await context.close();await new Promise(r=>server.close(r));fs.rmSync(profile,{recursive:true,force:true});}
 if(!process.env.PWA_BASELINE){
-  for(const baselineSha of ['eaafb21bede16d419431fbcd9bfccd05dd2d742d','b910aef29f85d940627751e6d8595d14c0195b8f','e0ac79ed961a979a3f9a632df31b30b98ba763b9']){
+  for(const baselineSha of ['eaafb21bede16d419431fbcd9bfccd05dd2d742d','b910aef29f85d940627751e6d8595d14c0195b8f','e0ac79ed961a979a3f9a632df31b30b98ba763b9','ef035478e1c054137e9fdcbdd3d76f1b8bfa0fe8']){
     cp.execFileSync(process.execPath,[...process.execArgv,__filename],{
       stdio:'inherit',env:{...process.env,PWA_BASELINE:baselineSha}
     });
