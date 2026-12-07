@@ -6562,9 +6562,9 @@ function estimateSession(day) {
       body: BodyTracker.read(), completed: completedSets(activeProfile)});
   }
 
-  function initDriveSync() {
+  async function initDriveSync() {
     const ui = document.getElementById('driveSyncSettings');
-    const integration = typeof GeunLogDrive === 'undefined' ? null : GeunLogDrive.production();
+    const integration = typeof GeunLogDrive === 'undefined' ? null : await GeunLogDrive.production();
     if (!integration) return null;
     const find = selector => ui.querySelector(selector);
     const status = find('[data-drive-status]');
@@ -6599,14 +6599,16 @@ function estimateSession(day) {
         consent.hidden = !state.selected;
         disconnect.hidden = !state.binding && !state.selected && !state.account;
         sync.hidden = !state.binding || state.binding.stopped;
-        sync.disabled = ['busy', 'auth', 'binding', 'remote', 'race', 'offline'].includes(state.code);
+        sync.disabled = ['busy', 'auth', 'binding', 'remote', 'race', 'offline', 'duplicate'].includes(state.code);
         open.hidden = !state.binding?.readyFile;
         if (!open.hidden)open.href = 'https://drive.google.com/open?id=' + encodeURIComponent(state.binding.readyFile);
         connect.hidden = ['busy', 'consent'].includes(state.code);
       }
     });
-    let prepared = false;
+    let prepared = false, connecting = false;
     connect.onclick = async () => {
+      if (connecting) return;
+      connecting = connect.disabled = true;
       try {
         if (!prepared && integration.prepare) {
           await integration.prepare();
@@ -6616,6 +6618,7 @@ function estimateSession(day) {
         }
         await client.authorize();
       } catch { status.textContent = 'Google 연결을 준비하지 못했어요.'; }
+      finally { connecting = connect.disabled = false; }
     };
     consent.onclick = () => client.confirm();
     disconnect.onclick = () => client.disconnect();
@@ -6645,7 +6648,16 @@ function estimateSession(day) {
     client.refresh();
     return client;
   }
-  var driveSync = initDriveSync();
+  var driveSync = null, settingUpDriveSync = false;
+  async function checkDriveSync() {
+    if (driveSync || settingUpDriveSync) return;
+    settingUpDriveSync = true;
+    try { driveSync = await initDriveSync(); }
+    catch { /* Drive setup failure does not block local records. */ }
+    finally { settingUpDriveSync = false; }
+  }
+  window.addEventListener('hashchange', checkDriveSync);
+  checkDriveSync();
 
   async function initDrivePilot() {
     if (typeof GeunLogDrive === 'undefined') return;
