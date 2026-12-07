@@ -16,7 +16,7 @@ const ownerUiRaw = fs.readFileSync('tests/v190-drive-owner-ui-delta.json');
 assert.equal(crypto.createHash('sha256').update(ownerUiRaw).digest('hex'), 'd94fee5beef26216e41e80debf847a197ff891077b50591e8c1c5f92f9d9a05f');
 const ownerUiChanges = JSON.parse(ownerUiRaw);
 const reconnectRaw = fs.readFileSync('tests/v191-drive-reconnect-delta.json');
-assert.equal(crypto.createHash('sha256').update(reconnectRaw).digest('hex'), '6857c3432c44015461925b85fa5d961cb9ad7a4983b415ed240ff02181dc15e4');
+assert.equal(crypto.createHash('sha256').update(reconnectRaw).digest('hex'), '022fc51ff64c65e4551e15c7e319f16f1f121a904e146e398b3587161a4a395d');
 const reconnectChanges = JSON.parse(reconnectRaw);
 function read(file) {
   let source = fs.readFileSync(file, 'utf8');

@@ -66,7 +66,8 @@ const server=http.createServer((req,res)=>{
         await page.goto(origin+'/');
         await page.locator('#btnSettings').click();
         const card=page.locator('#driveSyncSettings'), status=card.locator('[data-drive-status]');
-        assert(await card.getByRole('button',{name:'연결 준비'}).isDisabled());
+        assert(await card.locator('[data-drive-connect]').isDisabled());
+        assert.equal(await card.locator('[data-drive-connect]').isVisible(),false);
         assert.equal(await page.evaluate(()=>localStorage.getItem('geunlog-drive-binding-v1')),null);
         await card.screenshot({path:output+'/drive-off-'+width+'.png'});
         const download=page.waitForEvent('download');

@@ -296,7 +296,8 @@ async function main() {
       try {
         await f.page.clock.setFixedTime(new Date('2026-12-07T03:00:00Z'));
         let card = await openOwner(f.page,'ab'.repeat(24));
-        assert(await card.getByRole('button',{name:'연결 준비'}).isDisabled());
+        assert(await card.locator('[data-drive-connect]').isDisabled());
+        assert.equal(await card.locator('[data-drive-connect]').isVisible(),false);
         assert.deepEqual(f.google,[]);
         card = await openOwner(f.page,invite);
         assert.equal(new URL(f.page.url()).hash,'');
