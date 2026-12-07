@@ -17,6 +17,7 @@ const supported = new Set(['index.html','app.js','drive-sync.js','style.css','ma
 async function fixture(browser, width, mode) {
   const context = await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const errors = [], google = [], sent = [];
+  const useV2 = ['v2', 'etag', 'weak', 'version', 'v2-denied', 'v2-stale', 'checksum'].includes(mode);
   let remote, creates = 0, reserves = 0, version = 0;
   await context.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
@@ -37,10 +38,10 @@ async function fixture(browser, width, mode) {
     const method = request.method();
     google.push(method + ' ' + url.pathname);
     const headers = {'access-control-allow-origin':origin,'access-control-expose-headers':'ETag',
-      'access-control-allow-methods':'GET, POST, PATCH, OPTIONS',
+      'access-control-allow-methods':'GET, POST, PATCH, PUT, OPTIONS',
       'access-control-allow-headers':'Authorization, Content-Type, If-Match'};
     const etag = () => '"' + version + '"';
-    const reply = (json,status=200) => route.fulfill({status,json,headers:{...headers,...(mode === 'etag' ? {} : {etag:etag()})}});
+    const reply = (json,status=200) => route.fulfill({status,json,headers:{...headers,...(useV2 ? {} : {etag:etag()})}});
     if (method === 'OPTIONS') return route.fulfill({status:204,headers});
     if (url.pathname.endsWith('/about')) return reply({user:{permissionId:'fixture-owner',emailAddress:mode === 'account' ? 'other@example.test' : 'owner@example.test'}});
     if (url.pathname.endsWith('/generateIds')) { reserves++; return reply({ids:['fixture_pilot_file_id']}); }
@@ -49,25 +50,47 @@ async function fixture(browser, width, mode) {
       if (mode === 'acl') permissions.push({id:'other',role:'reader',type:'user'});
       return reply({permissions});
     }
+    if (url.pathname.startsWith('/drive/v2/files/')) {
+      assert.equal(method,'GET');
+      if (mode === 'v2-denied') return reply({},403);
+      return reply({id:remote.id,version:String(mode === 'version' ? version+1 : version),
+        etag:mode === 'etag' ? undefined : mode === 'weak' ? 'W/'+etag() : etag()});
+    }
     if (method === 'POST') {
       creates++;
       remote = {...request.postDataJSON(),ownedByMe:true,shared:false,trashed:false,owners:[{permissionId:'fixture-owner'}],
         parents:['fixture-root'],capabilities:{canEdit:true}};
       return reply({id:remote.id});
     }
-    if (method === 'PATCH') {
-      if (request.headers()['if-match'] !== etag() && mode !== 'stale') return reply({},412);
+    if (method === 'PATCH' || method === 'PUT') {
+      assert.equal(method,useV2 ? 'PUT' : 'PATCH');
+      assert.equal(url.pathname,(useV2 ? '/upload/drive/v2/files/' : '/upload/drive/v3/files/')+remote.id);
+      assert.equal(url.searchParams.get('uploadType'),'media');
+      assert.match(request.headers()['if-match'],/^"[^"\r\n]+"$/);
+      if (request.headers()['if-match'] !== etag() && !['stale','v2-stale'].includes(mode)) {
+        if (mode === 'stale-mutated') remote.sha256Checksum = sha('changed despite 412');
+        return reply({},412);
+      }
       version++;
       const body = request.postData();
       sent.push(JSON.parse(body));
-      remote.sha256Checksum = sha(body);
+      remote.sha256Checksum = mode === 'checksum' ? sha('fixture mismatch') : sha(body);
       return reply(remote);
     }
-    return reply(remote ?? {},remote ? 200 : 404);
+    return reply(remote ? {...remote,version:String(version)} : {},remote ? 200 : 404);
   });
   const page = await context.newPage();
   page.on('pageerror',error => errors.push(error.message));
-  return {context,page,google,sent,errors,get counts(){return {creates,reserves};}};
+  return {context,page,google,sent,errors,get counts(){return {creates,reserves};},async seedV188(){
+    const binding = {id:'9eb81909-3b69-49b3-9d77-8a1ce4022c1f',fileId:'fixture_pilot_file_id',created:true};
+    remote = {id:binding.fileId,name:'GeunLog_합성_운영검증.json',mimeType:'application/json',size:'0',
+      appProperties:{geunlogBinding:binding.id},ownedByMe:true,shared:false,trashed:false,
+      owners:[{permissionId:'fixture-owner'}],parents:['fixture-root'],capabilities:{canEdit:true}};
+    await context.addInitScript(entry => {
+      const key='geunlog-drive-pilot-file-v1';
+      if (!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify(entry));
+    }, binding);
+  }};
 }
 let navigation = 0;
 async function open(page, key) {
@@ -83,8 +106,9 @@ async function main() {
   const browser = await chromium.launch(process.env.PILOT_CHROMIUM ? {executablePath:process.env.PILOT_CHROMIUM} : {});
   try {
     for (const width of [320,390]) {
-      const f = await fixture(browser,width,'ok');
+      const f = await fixture(browser,width,width === 320 ? 'ok' : 'v2');
       try {
+        if (width === 390) await f.seedV188();
         let card = await open(f.page);
         assert.equal(await card.isVisible(),false);
         assert.equal(await f.page.evaluate(() => GeunLogDrive.production()),null);
@@ -103,7 +127,7 @@ async function main() {
         await signIn(card);
         assert.deepEqual(f.counts,{creates:0,reserves:0});
         await card.getByRole('button',{name:'합성 파일 시험 실행'}).click();
-        await card.getByText(/통과 · 비공개 파일/).waitFor();
+        await card.getByText(width === 320 ? /통과.*v3 응답 헤더/ : /통과.*v2 파일 메타데이터/).waitFor();
         await card.screenshot({path:'test-results/drive-pilot-success-'+width+'.png'});
         assert.equal(await f.page.evaluate(() => localStorage.getItem('geunlog-body-v1')),analysisKey);
         assert.deepEqual(f.sent,[1,2].map(version=>({format:'geunlog-drive-pilot',synthetic:true,version})));
@@ -111,13 +135,20 @@ async function main() {
         await signIn(card);
         await card.getByRole('button',{name:'합성 파일 시험 실행'}).click();
         await card.getByText(/통과 · 비공개 파일/).waitFor();
-        assert.deepEqual(f.counts,{creates:1,reserves:1});
+        assert.deepEqual(f.counts,width === 320 ? {creates:1,reserves:1} : {creates:0,reserves:0});
         assert.deepEqual(f.errors,[]);
         assert(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
         console.log('PASS '+width+'px real app pilot, normal OFF, invite removed, consent, synthetic only, 412, one ID after reload');
       } finally { await f.context.close(); }
     }
-    for (const [mode,message] of Object.entries({account:/등록된 시험 Google 계정을 선택/,etag:/ETag 또는 저장 내용/,acl:/소유권 또는 비공개 권한/,stale:/이전 쓰기 요청을 거부하지/})) {
+    for (const [mode,message,writes] of [
+      ['account',/등록된 시험 Google 계정을 선택/,0], ['acl',/소유권 또는 비공개 권한/,0],
+      ['etag',/강한 ETag를 읽지 못했습니다/,0], ['weak',/강한 ETag를 읽지 못했습니다/,0],
+      ['version',/다른 파일 버전/,0], ['v2-denied',/메타데이터 조회가.*거절/,0],
+      ['checksum',/SHA-256이 시험 내용과 다릅니다/,1],
+      ['stale',/이전 쓰기 요청을 거부하지/,3], ['v2-stale',/이전 쓰기 요청을 거부하지/,3],
+      ['stale-mutated',/파일 변경 충돌/,2]
+    ]) {
       const f = await fixture(browser,390,mode);
       try {
         const card = await open(f.page,invite);
@@ -125,7 +156,7 @@ async function main() {
         if (mode !== 'account') await card.getByRole('button',{name:'합성 파일 시험 실행'}).click();
         await card.getByText(message).waitFor();
         if (mode === 'account') assert.deepEqual(f.counts,{creates:0,reserves:0});
-        if (mode !== 'stale') assert.deepEqual(f.sent,[]);
+        assert.equal(f.sent.length,writes);
         assert.deepEqual(f.errors,[]);
         console.log('PASS pilot blocks '+mode);
       } finally { await f.context.close(); }

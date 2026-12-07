@@ -102,6 +102,22 @@ const GeunLogDrive = (() => {
         }, token, signal);
         if (!res || res.conflict) fail('race');
         return res;
+      },
+      async pilotValidatorV2(id, token) {
+        const read = await request('/drive/v2/files/' + encodeURIComponent(id) + '?fields=id,etag,version', {}, token)
+          .catch(error => {
+            if (['remote', 'failed'].includes(error.driveCode)) fail('pilot-v2-read');
+            throw error;
+          });
+        if (read?.body?.id !== id) fail('pilot-validator-v2');
+        return read.body;
+      },
+      async pilotUpdateV2(id, etag, body, token) {
+        if (!strongValidator(etag)) fail('pilot-validator-v2');
+        const res = await request('/upload/drive/v2/files/' + encodeURIComponent(id) + '?uploadType=media&fields=id', {
+          method: 'PUT', headers: {'Content-Type': 'application/json', 'If-Match': etag}, body
+        }, token);
+        if (res?.body?.id !== id) fail('race');
       }
     };
   }
@@ -374,13 +390,15 @@ const GeunLogDrive = (() => {
         storage.setItem(pilotKey, JSON.stringify(entry));
       }
       if (!/^[a-f0-9-]{36}$/.test(entry.id) || !/^[A-Za-z0-9_-]{10,}$/.test(entry.fileId)) fail('remote');
+      let parent;
       const read = () => drive.read(entry.fileId, token(), undefined, ',size');
       const inspect = async remote => {
         const file = remote?.body;
         if (!file || file.id !== entry.fileId || file.name !== pilotName || file.mimeType !== 'application/json' ||
           file.ownedByMe !== true || file.shared !== false || file.trashed !== false || file.driveId ||
           file.capabilities?.canEdit !== true || file.owners?.length !== 1 || file.owners[0].permissionId !== account.id ||
-          file.appProperties?.geunlogBinding !== entry.id || file.parents?.length !== 1) fail('remote');
+          file.appProperties?.geunlogBinding !== entry.id || file.parents?.length !== 1 ||
+          (parent && file.parents[0] !== parent) || !/^\d+$/.test(file.version ?? '')) fail('remote');
         const acl = await drive.permissions(entry.fileId, token());
         if (acl.length !== 1 || acl[0].type !== 'user' || acl[0].role !== 'owner' ||
           acl[0].id !== account.id || acl[0].view || acl[0].deleted) fail('remote');
@@ -393,30 +411,48 @@ const GeunLogDrive = (() => {
         remote = await read();
       }
       const before = await inspect(remote);
+      parent = before.body.parents[0];
       storage.setItem(pilotKey, JSON.stringify({...entry, created: true}));
-      report('시험 파일의 소유권 및 비공개 권한 확인');
-      if (!strongValidator(before.etag)) fail('validator');
       const makeSample = version => JSON.stringify({format: 'geunlog-drive-pilot', synthetic: true, version});
       const first = makeSample(1), second = makeSample(2);
       const [emptyHash, firstHash, secondHash] = await Promise.all(['', first, second].map(digest));
       const originalHash = before.body.sha256Checksum;
       if (originalHash && ![emptyHash, firstHash, secondHash].includes(originalHash)) fail('race');
       if (!originalHash && before.body.size != null && String(before.body.size) !== '0') fail('race');
-      const update = async (etag, body, hash) => {
-        await drive.update(entry.fileId, etag, body, token());
-        const next = await inspect(await read());
-        if (!strongValidator(next.etag) || next.etag === etag || next.body.sha256Checksum !== hash) fail('validator');
+      const useV3 = strongValidator(before.etag);
+      const versionSource = useV3 ? 'v3 응답 헤더' : 'v2 파일 메타데이터';
+      const withValidator = async remoteFile => {
+        if (useV3) {
+          if (!strongValidator(remoteFile.etag)) fail('pilot-validator-v3');
+          return remoteFile;
+        }
+        const validator = await drive.pilotValidatorV2(entry.fileId, token());
+        // Never send a validator for a different revision than the checked metadata and ACL.
+        if (validator.version !== remoteFile.body.version) fail('pilot-version-mismatch');
+        if (!strongValidator(validator.etag)) fail('pilot-validator-v2');
+        return {...remoteFile, etag: validator.etag};
+      };
+      const write = (etag, body) => useV3 ? drive.update(entry.fileId, etag, body, token()) :
+        drive.pilotUpdateV2(entry.fileId, etag, body, token());
+      const firstState = await withValidator(before);
+      report(versionSource + '에서 파일 버전을 확인했습니다. 조건부 갱신을 시험합니다.');
+      const update = async (previous, body, hash) => {
+        await write(previous.etag, body);
+        const next = await withValidator(await inspect(await read()));
+        if (next.body.sha256Checksum !== hash) fail('pilot-checksum');
+        if (next.etag === previous.etag || next.body.version === previous.body.version) fail('pilot-validator-unchanged');
         return next;
       };
-      const saved = originalHash === firstHash ? before : await update(before.etag, first, firstHash);
-      const latest = await update(saved.etag, second, secondHash);
+      const saved = originalHash === firstHash ? firstState : await update(firstState, first, firstHash);
+      const latest = await update(saved, second, secondHash);
       try {
-        await drive.update(entry.fileId, saved.etag, first, token());
+        await write(saved.etag, first);
       } catch (error) {
         if (error.httpStatus !== 412) throw error;
-        const last = await inspect(await read());
-        if (last.etag !== latest.etag || last.body.sha256Checksum !== secondHash) fail('race');
-        return;
+        const last = await withValidator(await inspect(await read()));
+        if (last.etag !== latest.etag || last.body.version !== latest.body.version ||
+          last.body.sha256Checksum !== secondHash) fail('race');
+        return versionSource;
       }
       fail('stale-accepted');
     });
