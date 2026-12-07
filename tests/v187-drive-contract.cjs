@@ -9,9 +9,15 @@ const pilotChanges = JSON.parse(pilotRaw);
 const etagRaw = fs.readFileSync('tests/v189-drive-etag-delta.json');
 assert.equal(crypto.createHash('sha256').update(etagRaw).digest('hex'), '83b6fa83377a5809c14ed5b82fd5d0c8aef2ddea9fd0267ec04732a53cb47bd8');
 const etagChanges = JSON.parse(etagRaw);
+const ownerRaw = fs.readFileSync('tests/v190-drive-owner-delta.json');
+assert.equal(crypto.createHash('sha256').update(ownerRaw).digest('hex'), 'd7620b0f2f464a0ec7e87d7c3abf9f22a01640e5fff8f6d972ff77ff2a02e579');
+const ownerChanges = JSON.parse(ownerRaw);
+const ownerUiRaw = fs.readFileSync('tests/v190-drive-owner-ui-delta.json');
+assert.equal(crypto.createHash('sha256').update(ownerUiRaw).digest('hex'), 'd94fee5beef26216e41e80debf847a197ff891077b50591e8c1c5f92f9d9a05f');
+const ownerUiChanges = JSON.parse(ownerUiRaw);
 function read(file) {
   let source = fs.readFileSync(file, 'utf8');
-  for (const {before, after} of [...(etagChanges[file] || []), ...(pilotChanges[file] || []), ...(changes[file] || [])]) {
+  for (const {before, after} of [...(ownerUiChanges[file] || []), ...(ownerChanges[file] || []), ...(etagChanges[file] || []), ...(pilotChanges[file] || []), ...(changes[file] || [])]) {
     assert(after.length);
     assert.equal(source.split(after).length - 1, 1, 'unique pinned Drive change');
     source = source.replace(after, before);

@@ -78,7 +78,7 @@ const server=http.createServer((req,res)=>{
         await status.getByText('전송 동의 필요').waitFor();
         assert.equal(await page.evaluate(()=>window.fixtureSends?.length||0),0);
         await card.screenshot({path:output+'/drive-consent-'+width+'.png'});
-        await card.getByRole('button',{name:'동의하고 전송'}).click();
+        await card.getByRole('button',{name:'동기화 ON · 동의하고 전송'}).click();
         await status.getByText('동기화 완료').waitFor();
         await card.screenshot({path:output+'/drive-synced-'+width+'.png'});
         const saved=await page.evaluate(()=>window.fixtureSends[0]);
@@ -92,11 +92,11 @@ const server=http.createServer((req,res)=>{
         await card.screenshot({path:output+'/drive-offline-'+width+'.png'});
         await context.setOffline(false);
         await status.getByText('동기화 완료').waitFor();
-        await card.getByRole('button',{name:'연결 해제'}).click();
+        await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
         await status.getByText('꺼짐',{exact:true}).waitFor();
         await card.screenshot({path:output+'/drive-disconnected-'+width+'.png'});
         await card.getByRole('button',{name:'연결 준비'}).click();
-        await card.getByRole('button',{name:'동의하고 전송'}).click();
+        await card.getByRole('button',{name:'동기화 ON · 동의하고 전송'}).click();
         await status.getByText('동기화 완료').waitFor();
         await page.reload();
         await page.locator('#btnSettings').click();
@@ -106,7 +106,7 @@ const server=http.createServer((req,res)=>{
         await page.evaluate(()=>{
           window.fixtureRemote={id:'local-fixture',name:'외부에서 이름 변경',shared:true};
         });
-        await card.getByRole('button',{name:'동의하고 전송'}).click();
+        await card.getByRole('button',{name:'동기화 ON · 동의하고 전송'}).click();
         await status.getByText('파일 또는 권한 확인 필요').waitFor();
         await card.screenshot({path:output+'/drive-error-'+width+'.png'});
         assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

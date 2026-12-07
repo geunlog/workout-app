@@ -17,7 +17,7 @@ const supported = new Set(['index.html','app.js','drive-sync.js','style.css','ma
 async function fixture(browser, width, mode) {
   const context = await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const errors = [], google = [], sent = [];
-  const useV2 = ['v2', 'etag', 'weak', 'version', 'v2-denied', 'v2-stale', 'checksum'].includes(mode);
+  const useV2 = mode.startsWith('owner-') || ['v2', 'etag', 'weak', 'version', 'v2-denied', 'v2-stale', 'checksum'].includes(mode);
   let remote, creates = 0, reserves = 0, version = 0;
   await context.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
@@ -43,17 +43,22 @@ async function fixture(browser, width, mode) {
     const etag = () => '"' + version + '"';
     const reply = (json,status=200) => route.fulfill({status,json,headers:{...headers,...(useV2 ? {} : {etag:etag()})}});
     if (method === 'OPTIONS') return route.fulfill({status:204,headers});
-    if (url.pathname.endsWith('/about')) return reply({user:{permissionId:'fixture-owner',emailAddress:mode === 'account' ? 'other@example.test' : 'owner@example.test'}});
+    if (url.pathname.endsWith('/about')) return reply({user:{permissionId:'fixture-owner',emailAddress:
+      ['account','owner-wrong'].includes(mode) ? 'other@example.test' : 'owner@example.test'}});
     if (url.pathname.endsWith('/generateIds')) { reserves++; return reply({ids:['fixture_pilot_file_id']}); }
+    if (url.pathname === '/drive/v3/files' && method === 'GET') {
+      assert.match(url.searchParams.get('q'),/GeunLog_분석용\.json/);
+      return reply({files:mode === 'owner-duplicate' ? [{id:'other-device'}] : remote ? [{id:remote.id}] : []});
+    }
     if (url.pathname.endsWith('/permissions')) {
       const permissions = [{id:'fixture-owner',role:'owner',type:'user'}];
-      if (mode === 'acl') permissions.push({id:'other',role:'reader',type:'user'});
+      if (['acl','owner-acl'].includes(mode)) permissions.push({id:'other',role:'reader',type:'user'});
       return reply({permissions});
     }
     if (url.pathname.startsWith('/drive/v2/files/')) {
       assert.equal(method,'GET');
       if (mode === 'v2-denied') return reply({},403);
-      return reply({id:remote.id,version:String(mode === 'version' ? version+1 : version),
+      return reply({id:remote.id,version:String(['version','owner-version'].includes(mode) ? version+1 : version),
         etag:mode === 'etag' ? undefined : mode === 'weak' ? 'W/'+etag() : etag()});
     }
     if (method === 'POST') {
@@ -67,6 +72,7 @@ async function fixture(browser, width, mode) {
       assert.equal(url.pathname,(useV2 ? '/upload/drive/v2/files/' : '/upload/drive/v3/files/')+remote.id);
       assert.equal(url.searchParams.get('uploadType'),'media');
       assert.match(request.headers()['if-match'],/^"[^"\r\n]+"$/);
+      if (mode === 'owner-race') return reply({},412);
       if (request.headers()['if-match'] !== etag() && !['stale','v2-stale'].includes(mode)) {
         if (mode === 'stale-mutated') remote.sha256Checksum = sha('changed despite 412');
         return reply({},412);
@@ -97,6 +103,48 @@ async function open(page, key) {
   await page.goto(origin + path + '?fixture=' + (++navigation) + (key ? '#drive-pilot=' + key : ''));
   await page.locator('#btnSettings').click();
   return page.locator('#drivePilotSettings');
+}
+async function openOwner(page, key) {
+  await page.goto(origin + path + '?fixture=' + (++navigation) + (key ? '#drive-sync=' + key : ''));
+  await page.locator('#btnSettings').click();
+  return page.locator('#driveSyncSettings');
+}
+async function connectOwner(card) {
+  await card.getByRole('button',{name:'연결 준비',exact:true}).click();
+  await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
+}
+async function checkOwnerLayout(card, width, state) {
+  const problems = await card.evaluate(root => {
+    const problems = [];
+    const actions = root.querySelector('.transfer-actions');
+    const area = actions.getBoundingClientRect();
+    const buttons = [...actions.querySelectorAll(':scope > .btn-reset:not([hidden])')];
+    if (!buttons.length) problems.push('no visible controls');
+    const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+    const boxes = buttons.map(button => {
+      const rect = button.getBoundingClientRect();
+      const label = button.textContent.trim();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const text = [...range.getClientRects()];
+      if (rect.height < 44 || rect.width < 44 || rect.left < area.left - 1 || rect.right > area.right + 1 ||
+          rect.left < 0 || rect.right > innerWidth + 1) problems.push('touch bounds: '+ label);
+      if (!text.length || button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1 ||
+          text.some(t => t.left < rect.left + 1 || t.right > rect.right - 1 ||
+            t.top < rect.top + 1 || t.bottom > rect.bottom - 1)) problems.push('text overflow: '+ label);
+      return {rect, label};
+    });
+    for (let i=0; i<boxes.length; i++) {
+      for (let j=i+1; j<boxes.length; j++) {
+        if (overlap(boxes[i].rect, boxes[j].rect)) problems.push(boxes[i].label+' overlaps '+boxes[j].label);
+      }
+    }
+    if (document.documentElement.scrollWidth > innerWidth + 1) problems.push('horizontal page overflow');
+    return problems;
+  });
+  assert.deepEqual(problems,[],width+'px '+state);
+  await card.screenshot({path:'test-results/drive-owner-'+state+'-'+width+'.png'});
 }
 async function signIn(card) {
   await card.getByRole('button',{name:'연결 준비'}).click();
@@ -160,6 +208,89 @@ async function main() {
         assert.deepEqual(f.errors,[]);
         console.log('PASS pilot blocks '+mode);
       } finally { await f.context.close(); }
+    }
+    for (const width of [320,390]) {
+      const f = await fixture(browser,width,'owner-v2');
+      try {
+        await f.page.clock.setFixedTime(new Date('2026-12-07T03:00:00Z'));
+        let card = await openOwner(f.page,'ab'.repeat(24));
+        assert(await card.getByRole('button',{name:'연결 준비'}).isDisabled());
+        assert.deepEqual(f.google,[]);
+        card = await openOwner(f.page,invite);
+        assert.equal(new URL(f.page.url()).hash,'');
+        assert.deepEqual(f.google,[]);
+        await checkOwnerLayout(card,width,'off');
+        await f.page.evaluate(() => {
+          localStorage.setItem('bulk-routine-log-v1', JSON.stringify([{date:'2026-12-07',dayKey:'mon',entries:[
+            {id:'owner-demo',n:'Synthetic press',m:'가슴',w:'20',reps:'10',note:'DO NOT SEND'}]}]));
+        });
+        await f.page.reload();
+        card = await openOwner(f.page,invite);
+        await connectOwner(card);
+        await card.getByText('전송 동의 필요',{exact:true}).waitFor();
+        assert.equal(f.sent.length,0);
+        assert.deepEqual(f.counts,{creates:0,reserves:0});
+        assert.equal(await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key)),null);
+        await checkOwnerLayout(card,width,'consent');
+        await card.getByRole('button',{name:/동기화 ON/}).click();
+        await card.getByText('동기화 완료',{exact:true}).waitFor();
+        assert.match(await card.getByRole('link',{name:'Drive 파일 열기'}).getAttribute('href'),/fixture_pilot_file_id$/);
+        await checkOwnerLayout(card,width,'synced');
+        assert.equal(f.sent[0].days.length,28);
+        assert(f.sent[0].days.some(day=>day.workoutSets.some(set=>set.name==='Synthetic press')));
+        assert(!JSON.stringify(f.sent[0]).includes('DO NOT SEND'));
+        assert.deepEqual(f.counts,{creates:1,reserves:1});
+        const persisted=await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key));
+        assert(!persisted.includes('synthetic-token'));
+        await f.context.setOffline(true);
+        await card.getByText(/오프라인 · 로컬에만 저장됨/).waitFor();
+        await checkOwnerLayout(card,width,'offline');
+        await f.context.setOffline(false);
+        card = await openOwner(f.page);
+        await card.getByText('재인증 필요',{exact:true}).waitFor();
+        await connectOwner(card);
+        await card.getByText('동기화 완료',{exact:true}).waitFor();
+        assert.equal(f.sent.length,1);
+        assert.deepEqual(f.counts,{creates:1,reserves:1});
+        await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
+        await card.getByText('꺼짐',{exact:true}).waitFor();
+        await f.page.evaluate(() => localStorage.removeItem('bulk-routine-log-v1'));
+        await f.page.waitForTimeout(2500); // Let the app's visible-tab source check run after OFF.
+        assert.equal(f.sent.length,1);
+        await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
+        await card.getByText('전송 동의 필요',{exact:true}).waitFor();
+        assert.equal(f.sent.length,1);
+        assert.deepEqual(f.errors,[]);
+        assert(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        console.log('PASS owner '+width+'px: explicit consent, v2 PUT, 28-day whitelist, token memory, same ID, hash dedupe and OFF');
+      } finally {await f.context.close();}
+    }
+    for(const [mode,message] of [
+      ['owner-wrong',/연결한 계정과 플랜/], ['owner-duplicate',/이미 있어요/],
+      ['owner-acl',/파일 또는 권한 확인/], ['owner-version',/파일이 외부에서 바뀌었어요/],
+      ['owner-race',/파일이 외부에서 바뀌었어요/]
+    ]) {
+      const f=await fixture(browser,390,mode);
+      try {
+        const card=await openOwner(f.page,invite);
+        await connectOwner(card);
+        if(mode!=='owner-wrong') await card.getByRole('button',{name:/동기화 ON/}).click();
+        await card.getByText(message).waitFor();
+        if(['owner-wrong','owner-duplicate'].includes(mode)) assert.deepEqual(f.counts,{creates:0,reserves:0});
+        assert.deepEqual(f.sent,[]);
+        console.log('PASS blocks '+mode+' before any content is committed');
+      } finally {await f.context.close();}
+    }
+    for (const width of [320,390]) {
+      const f=await fixture(browser,width,'owner-race');
+      try {
+        const card=await openOwner(f.page,invite);
+        await connectOwner(card);
+        await card.getByRole('button',{name:/동기화 ON/}).click();
+        await card.getByText(/파일이 외부에서 바뀌었어요/).waitFor();
+        await checkOwnerLayout(card,width,'error');
+        assert.deepEqual(f.sent,[]);
+      } finally {await f.context.close();}
     }
   } finally { await browser.close(); }
 }
