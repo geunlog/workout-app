@@ -113,6 +113,39 @@ async function connectOwner(card) {
   await card.getByRole('button',{name:'연결 준비',exact:true}).click();
   await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
 }
+async function checkOwnerLayout(card, width, state) {
+  const problems = await card.evaluate(root => {
+    const problems = [];
+    const actions = root.querySelector('.transfer-actions');
+    const area = actions.getBoundingClientRect();
+    const buttons = [...actions.querySelectorAll(':scope > .btn-reset:not([hidden])')];
+    if (!buttons.length) problems.push('no visible controls');
+    const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+    const boxes = buttons.map(button => {
+      const rect = button.getBoundingClientRect();
+      const label = button.textContent.trim();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const text = [...range.getClientRects()];
+      if (rect.height < 44 || rect.width < 44 || rect.left < area.left - 1 || rect.right > area.right + 1 ||
+          rect.left < 0 || rect.right > innerWidth + 1) problems.push('touch bounds: '+ label);
+      if (!text.length || button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1 ||
+          text.some(t => t.left < rect.left + 1 || t.right > rect.right - 1 ||
+            t.top < rect.top + 1 || t.bottom > rect.bottom - 1)) problems.push('text overflow: '+ label);
+      return {rect, label};
+    });
+    for (let i=0; i<boxes.length; i++) {
+      for (let j=i+1; j<boxes.length; j++) {
+        if (overlap(boxes[i].rect, boxes[j].rect)) problems.push(boxes[i].label+' overlaps '+boxes[j].label);
+      }
+    }
+    if (document.documentElement.scrollWidth > innerWidth + 1) problems.push('horizontal page overflow');
+    return problems;
+  });
+  assert.deepEqual(problems,[],width+'px '+state);
+  await card.screenshot({path:'test-results/drive-owner-'+state+'-'+width+'.png'});
+}
 async function signIn(card) {
   await card.getByRole('button',{name:'연결 준비'}).click();
   await card.getByRole('button',{name:'시험 Google 계정 선택'}).click();
@@ -186,7 +219,7 @@ async function main() {
         card = await openOwner(f.page,invite);
         assert.equal(new URL(f.page.url()).hash,'');
         assert.deepEqual(f.google,[]);
-        await card.screenshot({path:'test-results/drive-owner-off-'+width+'.png'});
+        await checkOwnerLayout(card,width,'off');
         await f.page.evaluate(() => {
           localStorage.setItem('bulk-routine-log-v1', JSON.stringify([{date:'2026-12-07',dayKey:'mon',entries:[
             {id:'owner-demo',n:'Synthetic press',m:'가슴',w:'20',reps:'10',note:'DO NOT SEND'}]}]));
@@ -198,16 +231,21 @@ async function main() {
         assert.equal(f.sent.length,0);
         assert.deepEqual(f.counts,{creates:0,reserves:0});
         assert.equal(await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key)),null);
-        await card.screenshot({path:'test-results/drive-owner-consent-'+width+'.png'});
+        await checkOwnerLayout(card,width,'consent');
         await card.getByRole('button',{name:/동기화 ON/}).click();
         await card.getByText('동기화 완료',{exact:true}).waitFor();
-        await card.screenshot({path:'test-results/drive-owner-synced-'+width+'.png'});
+        assert.match(await card.getByRole('link',{name:'Drive 파일 열기'}).getAttribute('href'),/fixture_pilot_file_id$/);
+        await checkOwnerLayout(card,width,'synced');
         assert.equal(f.sent[0].days.length,28);
         assert(f.sent[0].days.some(day=>day.workoutSets.some(set=>set.name==='Synthetic press')));
         assert(!JSON.stringify(f.sent[0]).includes('DO NOT SEND'));
         assert.deepEqual(f.counts,{creates:1,reserves:1});
         const persisted=await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key));
         assert(!persisted.includes('synthetic-token'));
+        await f.context.setOffline(true);
+        await card.getByText(/오프라인 · 로컬에만 저장됨/).waitFor();
+        await checkOwnerLayout(card,width,'offline');
+        await f.context.setOffline(false);
         card = await openOwner(f.page);
         await card.getByText('재인증 필요',{exact:true}).waitFor();
         await connectOwner(card);
@@ -216,6 +254,9 @@ async function main() {
         assert.deepEqual(f.counts,{creates:1,reserves:1});
         await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
         await card.getByText('꺼짐',{exact:true}).waitFor();
+        await f.page.evaluate(() => localStorage.removeItem('bulk-routine-log-v1'));
+        await f.page.waitForTimeout(2500); // Let the app's visible-tab source check run after OFF.
+        assert.equal(f.sent.length,1);
         await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
         await card.getByText('전송 동의 필요',{exact:true}).waitFor();
         assert.equal(f.sent.length,1);
@@ -238,6 +279,17 @@ async function main() {
         if(['owner-wrong','owner-duplicate'].includes(mode)) assert.deepEqual(f.counts,{creates:0,reserves:0});
         assert.deepEqual(f.sent,[]);
         console.log('PASS blocks '+mode+' before any content is committed');
+      } finally {await f.context.close();}
+    }
+    for (const width of [320,390]) {
+      const f=await fixture(browser,width,'owner-race');
+      try {
+        const card=await openOwner(f.page,invite);
+        await connectOwner(card);
+        await card.getByRole('button',{name:/동기화 ON/}).click();
+        await card.getByText(/파일이 외부에서 바뀌었어요/).waitFor();
+        await checkOwnerLayout(card,width,'error');
+        assert.deepEqual(f.sent,[]);
       } finally {await f.context.close();}
     }
   } finally { await browser.close(); }
