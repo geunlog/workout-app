@@ -38,7 +38,7 @@ const server=http.createServer((req,res)=>{
   let bytes=fs.readFileSync(file);
   if(preview&&file==='app.js'){
     const source=bytes.toString();
-    const patched=source.replace('GeunLogDrive.production()',testIntegration);
+    const patched=source.replace('GeunLogDrive.production(setup)',testIntegration);
     assert.notEqual(patched,source);
     bytes=patched;
   }
