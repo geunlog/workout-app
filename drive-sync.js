@@ -12,7 +12,7 @@ const GeunLogDrive = (() => {
     off: '꺼짐', consent: '전송 동의 필요', auth: '재인증 필요', ready: '변경사항 대기',
     offline: '오프라인 · 로컬에만 저장됨', done: '동기화 완료', busy: '동기화 중',
     binding: '연결한 계정과 플랜을 확인해주세요.', remote: '파일 또는 권한 확인 필요',
-    empty: '이 앱에 최근 운동·체형 기록이 없어 파일을 연결하지 않았어요.',
+    empty: '최근 운동·체형 기록이 없어 동기화를 건너뛰었어요.',
     duplicate: '이 계정에 동기화 파일이 이미 있어요. 처음 연결한 브라우저에서 사용해 주세요.',
     race: '파일이 외부에서 바뀌었어요. 동기화를 중지했어요.', retry: '잠시 후 다시 시도합니다.',
     failed: '동기화에 실패했어요. 로컬 기록은 계속 사용할 수 있어요.',
@@ -215,7 +215,7 @@ const GeunLogDrive = (() => {
           checkTransfer();
           transfer = {id: remote.body.appProperties.geunlogBinding, fileId: transferFileId, ready: true,
             parent: remote.body.parents[0], remoteVersion: remote.body.version, checksum: remote.body.sha256Checksum,
-            etag: remote.etag, importing: true};
+            etag: remote.etag};
         }
         if (ownerPermit && binding?.ownerPermit === ownerPermit && !halted(binding)) {
           token.epoch = binding.epoch;
@@ -291,7 +291,6 @@ const GeunLogDrive = (() => {
       binding.remoteVersion = remote.body.version;
       binding.last = new Date(clock()).toISOString();
       delete binding.pending;
-      delete binding.importing;
       save(binding);
     }
     async function sync() {
@@ -348,7 +347,9 @@ const GeunLogDrive = (() => {
                 binding.checksum !== (remote.body.sha256Checksum ?? null)) fail('race');
             const stamp = sourceStamp();
             const analysis = payload(await snapshot());
-            if (binding.importing && !hasRecords(analysis)) fail('empty');
+            guard(binding, session);
+            if (stamp !== sourceStamp()) return schedule(0);
+            if (!hasRecords(analysis)) return view('empty', binding);
             const body = JSON.stringify(analysis);
             const contentHash = await digest(body);
             guard(binding, session);
@@ -382,7 +383,7 @@ const GeunLogDrive = (() => {
         const rawCode = error.driveCode || 'failed';
         const code = ['pilot-v2-read', 'pilot-validator-v2'].includes(rawCode) ? 'remote' : rawCode;
         if (code === 'auth') token = null;
-        terminal = ['remote', 'race', 'binding', 'duplicate', 'empty'].includes(code) ? code : false;
+        terminal = ['remote', 'race', 'binding', 'duplicate'].includes(code) ? code : false;
         view(code);
         if (code === 'retry' && failures++ < 4) schedule(Math.min(30000, 1000 * (2 ** failures)));
       }

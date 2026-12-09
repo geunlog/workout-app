@@ -74,6 +74,9 @@ const server=http.createServer((req,res)=>{
         await page.locator('#btnAnalysisExport').click();
         assert((await download).suggestedFilename().startsWith('geunlog-analysis'));
         await page.goto(origin+'/fixture/');
+        await page.evaluate(() => localStorage.setItem('bulk-routine-log-v1', JSON.stringify([{
+          date:'2026-12-04',dayKey:'fri',entries:[{id:'fixture-press',n:'Synthetic fixture press',m:'가슴',w:'30',reps:'9'}]
+        }])));
         await page.locator('#btnSettings').click();
         await card.getByRole('button',{name:'연결 준비'}).click();
         await status.getByText('전송 동의 필요').waitFor();
