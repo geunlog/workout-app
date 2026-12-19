@@ -307,7 +307,10 @@ async function exerciseNoteConsent(browser, width) {
     const panel = card.locator('.drive-measurement-notes');
     assert(await panel.evaluate(root => {
       const visible = [...root.querySelectorAll('label,button')].filter(el => el.getClientRects().length);
-      return document.documentElement.scrollWidth <= innerWidth + 1 &&
+      const checkbox = root.querySelector('input[type="checkbox"]');
+      const box = checkbox.getBoundingClientRect();
+      return getComputedStyle(checkbox).appearance !== 'none' && box.width === 20 && box.height === 20 &&
+        document.documentElement.scrollWidth <= innerWidth + 1 &&
         visible.every(el => el.getBoundingClientRect().height >= 44);
     }));
     await panel.screenshot({path:'test-results/drive-notes-'+state+'-'+width+'.png'});
