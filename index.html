@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<meta name="workout-app-version" content="190">
+<meta name="workout-app-version" content="191">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" content="#f5f6fa">
 <meta name="mobile-web-app-capable" content="yes">
@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" sizes="192x192" href="/workout-app/icon-192.png">
 <link rel="icon" type="image/png" sizes="192x192" href="/workout-app/icon-192.png">
 <title>운동 루틴 · Light</title>
-<link rel="stylesheet" href="style.css?v=190">
+<link rel="stylesheet" href="style.css?v=191">
 
 
 </head>
@@ -133,8 +133,17 @@
       <p>최근 28일의 운동·체중·허리둘레·칼로리 요약을 내 Drive의 비공개 파일에 저장합니다.</p>
       <p>체형·식사·칼로리 목표에는 플랜 간 공유 기록이 포함됩니다. 앱이 열려 있고 온라인이며 인증이 유효할 때 갱신합니다.</p>
       <p data-drive-details></p>
+      <p data-drive-transfer-notice hidden>동의하면 이 앱의 최근 기록으로 선택한 Drive 파일의 내용을 갱신합니다.</p>
+      <details class="drive-reconnect" data-drive-reconnect>
+        <summary>이 앱에서 기존 Drive 파일 연결</summary>
+        <form data-drive-reconnect-form>
+          <label>GeunLog 전용 링크 <input type="url" data-drive-invite required autocomplete="off" spellcheck="false"></label>
+          <label>기존 분석 JSON의 Drive 링크 <input type="url" data-drive-file required autocomplete="off" spellcheck="false"></label>
+          <button class="btn-reset" type="submit">이 앱에서 연결 준비</button>
+        </form>
+      </details>
       <div class="transfer-actions">
-        <button class="btn-reset" type="button" data-drive-connect disabled>연결 준비</button>
+        <button class="btn-reset" type="button" data-drive-connect disabled hidden>연결 준비</button>
         <button class="btn-reset" type="button" data-drive-consent hidden>동기화 ON · 동의하고 전송</button>
         <button class="btn-reset" type="button" data-drive-now hidden>지금 동기화</button>
         <a class="btn-reset" target="_blank" rel="noopener noreferrer" data-drive-open hidden>Drive 파일 열기</a>
@@ -172,7 +181,7 @@
 
     <div class="settings-head">앱 정보</div>
     <div class="settings-card app-version-card">
-      <strong>앱 버전 190 · 2026-12-07</strong>
+      <strong>앱 버전 191 · 2026-12-08</strong>
       <button class="btn-reset" id="btnCheckUpdate" type="button">업데이트 확인</button>
       <p id="updateStatus" class="record-export-note" role="status"></p>
     </div>
@@ -336,8 +345,8 @@
 
 <nav class="tab-bar" id="modeToggle" role="tablist"></nav>
 
-<script src="drive-sync.js?v=190"></script>
-<script src="app.js?v=190"></script>
+<script src="drive-sync.js?v=191"></script>
+<script src="app.js?v=191"></script>
 
 
 

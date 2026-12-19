@@ -12,6 +12,7 @@ const GeunLogDrive = (() => {
     off: '꺼짐', consent: '전송 동의 필요', auth: '재인증 필요', ready: '변경사항 대기',
     offline: '오프라인 · 로컬에만 저장됨', done: '동기화 완료', busy: '동기화 중',
     binding: '연결한 계정과 플랜을 확인해주세요.', remote: '파일 또는 권한 확인 필요',
+    empty: '최근 운동·체형 기록이 없어 동기화를 건너뛰었어요.',
     duplicate: '이 계정에 동기화 파일이 이미 있어요. 처음 연결한 브라우저에서 사용해 주세요.',
     race: '파일이 외부에서 바뀌었어요. 동기화를 중지했어요.', retry: '잠시 후 다시 시도합니다.',
     failed: '동기화에 실패했어요. 로컬 기록은 계속 사용할 수 있어요.',
@@ -131,7 +132,7 @@ const GeunLogDrive = (() => {
     };
   }
 
-  function controller({storage, locks, drive, identity, verifyAccount, ownerPermit, profile, snapshot, sourceStamp, online,
+  function controller({storage, locks, drive, identity, verifyAccount, ownerPermit, transferFileId, profile, snapshot, sourceStamp, online,
       render = () => {}, clock = Date.now, uuid = () => crypto.randomUUID()}) {
     let token, selected, operation, timer, failures = 0, stopped = false, terminal = false, authorizing = false;
     const read = () => {
@@ -196,13 +197,33 @@ const GeunLogDrive = (() => {
             (binding && (invalid(binding) || binding.accountId !== account.id || binding.plan !== active.name ||
               binding.planList !== active.list))) fail('binding');
         token = {...access, account};
+        let transfer;
+        if (transferFileId && binding && binding.fileId !== transferFileId) fail('binding');
+        if (transferFileId && !binding) {
+          if (!ownerPermit) fail('binding');
+          const checkTransfer = () => {
+            const active = profile();
+            if (attempt.signal.aborted || stopped || !currentToken() || token.value !== access.value ||
+                read() || active.name !== intent.name || active.list !== intent.list) fail('binding');
+            if (!online()) fail('offline');
+          };
+          const candidates = await drive.existingAnalysis(access.value, attempt.signal);
+          checkTransfer();
+          if (candidates.length !== 1 || candidates[0] !== transferFileId) fail('remote');
+          const remote = await inspect({fileId: transferFileId, accountId: account.id}, token, attempt.signal, checkTransfer);
+          if (!remote || !/^[a-f0-9]{64}$/.test(remote.body.sha256Checksum ?? '')) fail('remote');
+          checkTransfer();
+          transfer = {id: remote.body.appProperties.geunlogBinding, fileId: transferFileId, ready: true,
+            parent: remote.body.parents[0], remoteVersion: remote.body.version, checksum: remote.body.sha256Checksum,
+            etag: remote.etag};
+        }
         if (ownerPermit && binding?.ownerPermit === ownerPermit && !halted(binding)) {
           token.epoch = binding.epoch;
           view('ready', binding);
           schedule(0);
           return;
         }
-        selected = {account: account.label, plan: intent.name, planList: intent.list};
+        selected = {account: account.label, plan: intent.name, planList: intent.list, transfer};
         view('consent');
       } catch (error) {
         if (!attempt.signal.aborted) view(error.driveCode || 'auth');
@@ -210,20 +231,26 @@ const GeunLogDrive = (() => {
         if (operation === attempt) authorizing = false;
       }
     }
+    const hasRecords = analysis => analysis.days.some(day => day.workoutSets.length || day.bodyMeasurements.length);
     async function confirm() {
       if (!selected || !currentToken() || stopped) return view('auth');
       const intent = selected, session = token;
       try {
-        await exclusive(() => {
+        await exclusive(async () => {
+          if (intent.transfer) {
+            const stamp = sourceStamp();
+            if (!hasRecords(payload(await snapshot())) || stamp !== sourceStamp()) fail('empty');
+          }
           const active = profile(), old = read();
-          if (stopped || session !== token || intent !== selected ||
+          if (stopped || session !== token || intent !== selected || !currentToken() ||
               active.name !== intent.plan || active.list !== intent.planList ||
               (old && (old.accountId !== session.account.id || old.plan !== intent.plan ||
                 old.planList !== intent.planList))) fail('binding');
           // A lifecycle revocation never rebinds retained file IDs to a replacement plan.
-          if (old && invalid(old)) fail('binding');
+          if (old && (invalid(old) || intent.transfer)) fail('binding');
           const epoch = uuid();
-          save({...old, ...(ownerPermit ? {ownerPermit} : {}), version: 1, id: old?.id || uuid(), epoch,
+          save({...old, ...intent.transfer, ...(ownerPermit ? {ownerPermit} : {}), version: 1,
+            id: old?.id ?? intent.transfer?.id ?? uuid(), epoch,
             accountId: session.account.id, plan: active.name, planList: active.list});
           session.epoch = epoch;
           selected = null;
@@ -231,24 +258,25 @@ const GeunLogDrive = (() => {
         schedule(0);
       } catch (error) { view(error.driveCode || 'failed'); }
     }
-    async function inspect(binding, session, signal) {
+    async function inspect(binding, session, signal, check = () => guard(binding, session)) {
       const remote = await drive.read(binding.fileId, session.value, signal, ',size');
-      guard(binding, session);
+      check();
       if (!remote) return null;
       const f = remote.body;
       if (f.id !== binding.fileId || f.name !== fileName || f.mimeType !== 'application/json' ||
           f.ownedByMe !== true || f.shared !== false || f.trashed !== false || f.driveId ||
           f.capabilities?.canEdit !== true || f.owners?.[0]?.permissionId !== binding.accountId ||
-          f.owners.length !== 1 || f.appProperties?.geunlogBinding !== binding.id ||
+          f.owners.length !== 1 || (binding.id ? f.appProperties?.geunlogBinding !== binding.id :
+            !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(f.appProperties?.geunlogBinding ?? '')) ||
           f.parents?.length !== 1 || (binding.parent && f.parents[0] !== binding.parent) ||
           !/^\d+$/.test(f.version ?? '')) fail('remote');
       const acl = await drive.permissions(binding.fileId, session.value, signal);
-      guard(binding, session);
+      check();
       if (acl.length !== 1 || acl[0].role !== 'owner' || acl[0].type !== 'user' ||
           acl[0].id !== binding.accountId || acl[0].view || acl[0].deleted) fail('remote');
       if (ownerPermit) {
         const validator = await drive.validatorV2(binding.fileId, session.value, signal);
-        guard(binding, session);
+        check();
         if (validator.version !== f.version) fail('race');
         if (!strongValidator(validator.etag)) fail('remote');
         return {...remote, etag: validator.etag};
@@ -318,7 +346,11 @@ const GeunLogDrive = (() => {
             if (binding.etag !== remote.etag || binding.remoteVersion !== remote.body.version ||
                 binding.checksum !== (remote.body.sha256Checksum ?? null)) fail('race');
             const stamp = sourceStamp();
-            const body = JSON.stringify(payload(await snapshot()));
+            const analysis = payload(await snapshot());
+            guard(binding, session);
+            if (stamp !== sourceStamp()) return schedule(0);
+            if (!hasRecords(analysis)) return view('empty', binding);
+            const body = JSON.stringify(analysis);
             const contentHash = await digest(body);
             guard(binding, session);
             if (stamp !== sourceStamp()) return schedule(0);
@@ -523,19 +555,30 @@ const GeunLogDrive = (() => {
       }
     };
   }
-  function production() {
+  function production(setup) {
     if (globalThis.location?.origin !== ownerConfig.origin || location.pathname !== '/workout-app/') return null;
     const invite = /^#drive-sync=([a-f0-9]{48})$/.exec(location.hash);
     if (invite) history.replaceState(history.state, '', location.pathname + location.search);
-    let permit = invite?.[1];
-    if (!invite) {
+    let permit = invite?.[1], transferFileId;
+    if (setup) {
+      let link, file;
+      try {
+        link = new URL(setup.invite);
+        file = new URL(setup.file);
+      } catch { return null; }
+      if (link.origin !== ownerConfig.origin || link.pathname !== location.pathname ||
+          file.origin !== 'https://drive.google.com' || file.username || file.password) return null;
+      permit = /^#drive-sync=([a-f0-9]{48})$/.exec(link.hash)?.[1];
+      transferFileId = /^\/file\/d\/([A-Za-z0-9_-]{10,})(?:\/view)?\/?$/.exec(file.pathname)?.[1];
+      if (!transferFileId) return null;
+    } else if (!invite) {
       try { permit = JSON.parse(localStorage.getItem(key))?.ownerPermit; } catch { return null; }
     }
     if (typeof permit !== 'string' || !/^[a-f0-9]{48}$/.test(permit)) return null;
     return digest(permit).then(hash => {
       if (hash !== ownerConfig.inviteHash) return null;
       let loader;
-      return {drive: api(fetch.bind(globalThis)), identity: googleIdentity(ownerConfig.clientId), ownerPermit: permit,
+      return {drive: api(fetch.bind(globalThis)), identity: googleIdentity(ownerConfig.clientId), ownerPermit: permit, transferFileId,
         verifyAccount: async account => await digest(permit + ':' + account.label.trim().toLowerCase()) === ownerConfig.accountHash,
         prepare() {
           loader ||= new Promise((resolve, reject) => {

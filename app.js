@@ -6562,9 +6562,9 @@ function estimateSession(day) {
       body: BodyTracker.read(), completed: completedSets(activeProfile)});
   }
 
-  async function initDriveSync() {
+  async function initDriveSync(setup) {
     const ui = document.getElementById('driveSyncSettings');
-    const integration = typeof GeunLogDrive === 'undefined' ? null : await GeunLogDrive.production();
+    const integration = typeof GeunLogDrive === 'undefined' ? null : await GeunLogDrive.production(setup);
     if (!integration) return null;
     const find = selector => ui.querySelector(selector);
     const status = find('[data-drive-status]');
@@ -6573,6 +6573,8 @@ function estimateSession(day) {
     const disconnect = find('[data-drive-disconnect]');
     const sync = find('[data-drive-now]');
     const open = find('[data-drive-open]');
+    const transferNotice = find('[data-drive-transfer-notice]');
+    find('[data-drive-reconnect]').hidden = true;
     const profile = () => {
       checkProfileSnapshot();
       return {name: activeProfile, list: localStorage.getItem(PROFILES_KEY)};
@@ -6597,9 +6599,10 @@ function estimateSession(day) {
           state.binding?.last && '마지막 성공 ' + new Date(state.binding.last).toLocaleString('ko-KR')]
           .filter(Boolean).join(' · ');
         consent.hidden = !state.selected;
+        transferNotice.hidden = !state.selected?.transfer;
         disconnect.hidden = !state.binding && !state.selected && !state.account;
         sync.hidden = !state.binding || state.binding.stopped;
-        sync.disabled = ['busy', 'auth', 'binding', 'remote', 'race', 'offline', 'duplicate'].includes(state.code);
+        sync.disabled = ['busy', 'auth', 'binding', 'remote', 'race', 'offline', 'duplicate', 'empty'].includes(state.code);
         open.hidden = !state.binding?.readyFile;
         if (!open.hidden)open.href = 'https://drive.google.com/open?id=' + encodeURIComponent(state.binding.readyFile);
         connect.hidden = ['busy', 'consent'].includes(state.code);
@@ -6649,15 +6652,34 @@ function estimateSession(day) {
     return client;
   }
   var driveSync = null, settingUpDriveSync = false;
-  async function checkDriveSync() {
+  async function checkDriveSync(setup) {
     if (driveSync || settingUpDriveSync) return;
     settingUpDriveSync = true;
-    try { driveSync = await initDriveSync(); }
+    try { driveSync = await initDriveSync(setup); }
     catch { /* Drive setup failure does not block local records. */ }
     finally { settingUpDriveSync = false; }
   }
-  window.addEventListener('hashchange', checkDriveSync);
+  window.addEventListener('hashchange', () => checkDriveSync());
   checkDriveSync();
+  document.querySelector('[data-drive-reconnect-form]').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (driveSync || settingUpDriveSync) return;
+    const form = event.currentTarget;
+    const submit = form.querySelector('button[type=submit]');
+    const setup = {invite: form.querySelector('[data-drive-invite]').value.trim(),
+      file: form.querySelector('[data-drive-file]').value.trim()};
+    submit.disabled = true;
+    try {
+      await checkDriveSync(setup);
+      if (driveSync) {
+        form.reset();
+        document.querySelector('#driveSyncSettings [data-drive-connect]').focus();
+      } else {
+        document.querySelector('#driveSyncSettings [data-drive-status]').textContent =
+          '링크를 확인해 주세요. 전용 링크와 기존 분석 파일 링크가 모두 필요해요.';
+      }
+    } finally { submit.disabled = false; }
+  });
 
   async function initDrivePilot() {
     if (typeof GeunLogDrive === 'undefined') return;
