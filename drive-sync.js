@@ -159,12 +159,12 @@ const GeunLogDrive = (() => {
     function noteState(binding) {
       const stored = binding?.fileId && JSON.parse(storage.getItem(notesKey + binding.fileId) || 'null');
       const sameTarget = stored && stored.id === binding.id && stored.accountId === binding.accountId;
-      const enabled = Boolean(sameTarget && stored.enabled === true &&
-        stored.epoch === binding.epoch && stored.plan === binding.plan && stored.planList === binding.planList &&
-        !halted(binding) && !invalid(binding));
+      const sameConnection = sameTarget && stored.epoch === binding.epoch && stored.plan === binding.plan &&
+        stored.planList === binding.planList && !halted(binding) && !invalid(binding);
+      const enabled = Boolean(sameConnection && stored.enabled === true);
       const status = enabled ? (stored.status === 'sent' ? 'sent' : 'on') :
         sameTarget && (stored.enabled || stored.status === 'pending') ? 'pending' :
-        sameTarget && stored.status === 'clean' ? 'clean' : 'off';
+        sameConnection && stored.status === 'clean' ? 'clean' : 'off';
       return {enabled, status, revision: sameTarget ? stored.revision : null};
     }
     function saveNotes(binding, state) {

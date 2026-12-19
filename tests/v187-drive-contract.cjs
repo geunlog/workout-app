@@ -19,7 +19,7 @@ const reconnectRaw = fs.readFileSync('tests/v191-drive-reconnect-delta.json');
 assert.equal(crypto.createHash('sha256').update(reconnectRaw).digest('hex'), '525b17e2400e7c07ac8ff661e3be5504bd01111c9eaf08ef23f05f9ef75fe832');
 const reconnectChanges = JSON.parse(reconnectRaw);
 const notesRaw = fs.readFileSync('tests/v192-drive-notes-delta.json');
-assert.equal(crypto.createHash('sha256').update(notesRaw).digest('hex'), '432c5ea997c2e7198dc633f4dc9aa292f1c915e1230b48c7b2450628cf3ff291');
+assert.equal(crypto.createHash('sha256').update(notesRaw).digest('hex'), '7fdfff4451bcb137b8aef9f40d1abcae13f7e127007c994b287ec8c132499013');
 const notesChanges = JSON.parse(notesRaw);
 function read(file) {
   let source = fs.readFileSync(file, 'utf8');

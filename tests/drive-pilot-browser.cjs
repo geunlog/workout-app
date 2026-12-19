@@ -461,6 +461,11 @@ async function exerciseNoteConsent(browser, width) {
         await generalStatus.getByText('동기화 완료').waitFor();
         assert(f.sent.slice(writesBefore).every(data=>noteFields(data).every(value=>value===undefined)));
       }
+      await optIn();
+      await checkbox.click();
+      await getNoteStatus('메모 제외 완료');
+      await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
+      await getNoteStatus('메모 포함 꺼짐');
       console.log('PASS note consent is scoped to account, plan, file and connection epoch');
     }
     const body = await f.page.evaluate(legacyKey=>JSON.parse(localStorage.getItem(legacyKey)),legacyKey);
