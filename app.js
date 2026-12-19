@@ -6574,6 +6574,15 @@ function estimateSession(day) {
     const sync = find('[data-drive-now]');
     const open = find('[data-drive-open]');
     const transferNotice = find('[data-drive-transfer-notice]');
+    const notesToggle = find('[data-drive-notes]');
+    const notesStatus = find('[data-drive-notes-status]');
+    const notesConsent = find('[data-drive-notes-consent]');
+    const notesAgree = find('[data-drive-notes-agree]');
+    let notes, notesIntent;
+    function closeNotesConsent() {
+      notesIntent = null;
+      notesConsent.hidden = true;
+    }
     find('[data-drive-reconnect]').hidden = true;
     const profile = () => {
       checkProfileSnapshot();
@@ -6594,6 +6603,21 @@ function estimateSession(day) {
       online: () => navigator.onLine,
       render(state) {
         status.textContent = state.message;
+        notes = state.notes;
+        notesToggle.checked = Boolean(notes?.enabled);
+        notesToggle.disabled = !notes?.enabled && !notes?.canEnable;
+        const noteMessages = {off: '메모 포함 꺼짐', on: '메모 포함 켜짐', sent: '메모 전송 완료',
+          pending: '메모 제거 대기', clean: '메모 제외 완료'};
+        notesStatus.textContent = noteMessages[notes?.status ?? 'off'];
+        if (notes?.status === 'pending') {
+          if (state.code === 'empty' || state.code === 'off' || state.code === 'binding' || state.code === 'race' ||
+              state.code === 'remote') notesStatus.textContent += ' · 필요하면 Drive에서 기존 파일을 직접 관리해 주세요.';
+          else if (state.code === 'offline' || state.code === 'auth') notesStatus.textContent += ' · ' + state.message;
+        }
+        if (notesIntent && (!notes?.canEnable || notesIntent.fileId !== notes.fileId ||
+            notesIntent.epoch !== notes.epoch || notesIntent.revision !== notes.revision)) closeNotesConsent();
+        find('[data-drive-notes-account]').textContent = state.account ?? '';
+        if (notes?.fileId) find('[data-drive-notes-file]').href = 'https://drive.google.com/open?id=' + encodeURIComponent(notes.fileId);
         const name = state.selected?.plan ?? state.binding?.plan;
         find('[data-drive-details]').textContent = [state.selected?.account || state.account, name,
           state.binding?.last && '마지막 성공 ' + new Date(state.binding.last).toLocaleString('ko-KR')]
@@ -6623,6 +6647,29 @@ function estimateSession(day) {
       } catch { status.textContent = 'Google 연결을 준비하지 못했어요.'; }
       finally { connecting = connect.disabled = false; }
     };
+    notesToggle.onchange = async () => {
+      const enable = notesToggle.checked;
+      notesToggle.checked = Boolean(notes?.enabled);
+      if (!notes) return;
+      if (enable && notes.canEnable) {
+        notesIntent = notes;
+        notesConsent.hidden = false;
+        notesAgree.focus();
+      } else if (!enable) {
+        closeNotesConsent();
+        await client.setNotes(false, notes);
+      }
+    };
+    notesAgree.onclick = async () => {
+      const intent = notesIntent;
+      closeNotesConsent();
+      await client.setNotes(true, intent);
+      notesToggle.focus();
+    };
+    find('[data-drive-notes-cancel]').onclick = () => {
+      closeNotesConsent();
+      notesToggle.focus();
+    };
     consent.onclick = () => client.confirm();
     disconnect.onclick = () => client.disconnect();
     sync.onclick = () => client.sync();
@@ -6631,6 +6678,7 @@ function estimateSession(day) {
       if (event.key === null || event.key === PROFILES_KEY) client.lifecycle(true);
       else if (event.key === ACTIVE_PROFILE_KEY) client.lifecycle();
       else if (event.key === GeunLogDrive.stopKey || event.key === GeunLogDrive.invalidKey) client.externalStop();
+      else if (event.key.startsWith(GeunLogDrive.notesKey)) client.notesChanged();
       else if (relevant(event.key)) client.schedule();
     });
     window.addEventListener('online', client.refresh);
