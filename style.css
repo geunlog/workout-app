@@ -3700,3 +3700,38 @@ dialog.body-dialog{inset:auto 0!important;top:var(--body-dialog-center,50%)!impo
   padding: 8px;
   font: inherit;
 }
+
+#driveSyncSettings .drive-measurement-notes {
+  margin: 12px 0;
+  padding: 12px 0 4px;
+  border-block: 1px solid var(--line);
+}
+
+#driveSyncSettings .drive-measurement-notes label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  font-weight: 700;
+}
+
+#driveSyncSettings .drive-measurement-notes input[type="checkbox"] {
+  appearance: auto;
+  accent-color: var(--primary);
+  width: 20px;
+  height: 20px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  flex: none;
+}
+
+#driveSyncSettings [data-drive-notes-consent] {
+  margin-bottom: 8px;
+}
+
+#driveSyncSettings [data-drive-notes-consent] button {
+  margin: 0 4px 6px 0;
+  white-space: normal;
+}
