@@ -426,13 +426,15 @@ async function exerciseNoteConsent(browser, width) {
       try {
         await Promise.race([delayed.started,f.page.waitForTimeout(7000).then(()=>{throw Error('metadata did not start');})]);
         await oldToggle.click();
+        await old.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();
       } finally {delayed.release();}
       await waitWire(data=>noteFields(data).every(n=>n===undefined));await done();
       assert(f.sent.slice(boundary).every(data=>noteFields(data).every(n=>n===undefined)));
       await old.close();
       await agree();
       old=await legacyPage();oldToggle=old.locator('#driveSyncSettings').getByRole('checkbox',{name:'체형 측정 메모 포함'});
-      const conflict=f.fileState();f.rejectWriteOnce();await oldToggle.click();await old.close();
+      const conflict=f.fileState();f.rejectWriteOnce();await oldToggle.click();
+      await old.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();await old.close();
       await general.getByText(/파일이 외부에서 바뀌었어요/).waitFor();
       assert.deepEqual(f.fileState(),conflict);
       await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
@@ -441,7 +443,8 @@ async function exerciseNoteConsent(browser, width) {
       old=await legacyPage();oldToggle=old.locator('#driveSyncSettings').getByRole('checkbox',{name:'체형 측정 메모 포함'});
       await f.page.evaluate(({bodyKey,logKey})=>{localStorage.removeItem(bodyKey);localStorage.removeItem(logKey);},{bodyKey,logKey});
       await general.getByText(/최근 운동·체형 기록이 없어/).waitFor();
-      const empty=f.fileState();await oldToggle.click();await old.close();
+      const empty=f.fileState();await oldToggle.click();
+      await old.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();await old.close();
       await general.getByText(/최근 운동·체형 기록이 없어/).waitFor();assert.deepEqual(f.fileState(),empty);
       await seedBody(rows);await f.page.evaluate(({key,value})=>localStorage.setItem(key,value),{key:logKey,value:log('Target updated',34)});
       await waitWire(data=>noteFields(data).every(n=>n===undefined));await done();
@@ -479,6 +482,11 @@ async function exerciseNoteConsent(browser, width) {
     }
     console.log('PASS '+width+'px v194 general consent, fixed target during view switch and delayed read, manual export, notes edit/delete, reauth and source preservation');
     if(width===390)console.log('PASS v193 old scope migration, actual old tab revocation/offline/412/empty window, explicit OFF/reconnect and old-tab stop marker');
+  } catch(error) {
+    await f.page.locator('#driveSyncSettings').screenshot({path:'test-results/drive-v194-failure-'+width+'.png'}).catch(()=>{});
+    console.error('v194 browser state',await f.page.locator('[data-drive-status]').textContent().catch(()=>''),
+      'writes:',f.sent.length,'media requests:',mediaRequests(f.google).length);
+    throw error;
   } finally {await f.context.close();}
 }
 
