@@ -6641,6 +6641,7 @@ function estimateSession(day) {
           await integration.prepare();
           prepared = true;
           connect.textContent = 'Google 계정 선택';
+          status.textContent = 'Google 계정 선택 버튼을 눌러 연결을 계속하세요.';
           return;
         }
         await client.authorize();
@@ -6714,8 +6715,7 @@ function estimateSession(day) {
     if (driveSync || settingUpDriveSync) return;
     const form = event.currentTarget;
     const submit = form.querySelector('button[type=submit]');
-    const setup = {invite: form.querySelector('[data-drive-invite]').value.trim(),
-      file: form.querySelector('[data-drive-file]').value.trim()};
+    const setup = {invite: form.querySelector('[data-drive-invite]').value.trim()};
     submit.disabled = true;
     try {
       await checkDriveSync(setup);
@@ -6724,7 +6724,7 @@ function estimateSession(day) {
         document.querySelector('#driveSyncSettings [data-drive-connect]').focus();
       } else {
         document.querySelector('#driveSyncSettings [data-drive-status]').textContent =
-          '링크를 확인해 주세요. 전용 링크와 기존 분석 파일 링크가 모두 필요해요.';
+          '전용 링크를 확인해 주세요. 기존 분석 파일 링크는 입력할 필요가 없어요.';
       }
     } finally { submit.disabled = false; }
   });

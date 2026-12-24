@@ -78,7 +78,7 @@ const server=http.createServer((req,res)=>{
           date:'2026-12-04',dayKey:'fri',entries:[{id:'fixture-press',n:'Synthetic fixture press',m:'가슴',w:'30',reps:'9'}]
         }])));
         await page.locator('#btnSettings').click();
-        await card.getByRole('button',{name:'연결 준비'}).click();
+        await card.getByRole('button',{name:'Google Drive 연결'}).click();
         await status.getByText('전송 동의 필요').waitFor();
         assert.equal(await page.evaluate(()=>window.fixtureSends?.length||0),0);
         await card.screenshot({path:output+'/drive-consent-'+width+'.png'});
@@ -99,14 +99,14 @@ const server=http.createServer((req,res)=>{
         await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
         await status.getByText('꺼짐',{exact:true}).waitFor();
         await card.screenshot({path:output+'/drive-disconnected-'+width+'.png'});
-        await card.getByRole('button',{name:'연결 준비'}).click();
+        await card.getByRole('button',{name:'Google Drive 연결'}).click();
         await card.getByRole('button',{name:'동기화 ON · 동의하고 전송'}).click();
         await status.getByText('동기화 완료').waitFor();
         await page.reload();
         await page.locator('#btnSettings').click();
         await status.getByText('재인증 필요').waitFor();
         await card.screenshot({path:output+'/drive-reauth-'+width+'.png'});
-        await card.getByRole('button',{name:'연결 준비'}).click();
+        await card.getByRole('button',{name:'Google Drive 연결'}).click();
         await page.evaluate(()=>{
           window.fixtureRemote={id:'local-fixture',name:'외부에서 이름 변경',shared:true};
         });

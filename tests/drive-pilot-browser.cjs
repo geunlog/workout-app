@@ -7,14 +7,18 @@ const origin = 'http://localhost:8765';
 const path = '/workout-app/';
 const invite = '12'.repeat(24);
 const sha = text => createHash('sha256').update(text).digest('hex');
-const config = {origin, clientId:'fixture', inviteHash:sha(invite), accountHash:sha(invite + ':owner@example.test')};
+const fixtureId = 'fixture_pilot_file_id', fixtureBinding = '9eb81909-3b69-49b3-9d77-8a1ce4022c1f';
+const config = {origin, clientId:'fixture', inviteHash:sha(invite), accountHash:sha(invite + ':owner@example.test'),
+  legacyFileHash:sha(JSON.stringify(['geunlog-reconnect-file-v1',invite,fixtureId])),
+  enrollmentHash:null};
+const autoHash = sha(JSON.stringify(['geunlog-owner-enrollment-v1','fixture-owner',fixtureId,fixtureBinding]));
 const scope = 'https://www.googleapis.com/auth/drive.file';
 const fixtureScript = `window.google = {accounts: {oauth2: {initTokenClient: request => ({
   requestAccessToken: () => request.callback({access_token:'synthetic-token', expires_in:3600, scope:${JSON.stringify(scope)}})
 })}}};`;
 const supported = new Set(['index.html','app.js','drive-sync.js','style.css','manifest.webmanifest','icon-192.png','icon-512.png']);
 
-async function fixture(browser, width, mode) {
+async function fixture(browser, width, mode, auto = false) {
   const context = await browser.newContext({viewport:{width,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const errors = [], google = [], sent = [];
   const useV2 = mode.startsWith('owner-') || ['v2', 'etag', 'weak', 'version', 'v2-denied', 'v2-stale', 'checksum'].includes(mode);
@@ -26,7 +30,7 @@ async function fixture(browser, width, mode) {
       if (!supported.has(asset)) return route.fulfill({status:404});
       let body = fs.readFileSync(asset);
       if (asset === 'drive-sync.js') {
-        body = body.toString().replace(/\/\* PILOT_CONFIG \*\/ \{[^}]+\}/, '/* PILOT_CONFIG */ ' + JSON.stringify(config));
+        body = body.toString().replace(/\/\* PILOT_CONFIG \*\/ \{[^}]+\}/, '/* PILOT_CONFIG */ ' + JSON.stringify({...config,enrollmentHash:auto ? autoHash : null}));
       }
       return route.fulfill({body,contentType:{html:'text/html',css:'text/css',js:'text/javascript'}[asset.split('.').at(-1)]});
     }
@@ -43,15 +47,18 @@ async function fixture(browser, width, mode) {
     const etag = () => '"' + version + '"';
     const reply = (json,status=200) => route.fulfill({status,json,headers:{...headers,...(useV2 ? {} : {etag:etag()})}});
     if (method === 'OPTIONS') return route.fulfill({status:204,headers});
-    if (url.pathname.endsWith('/about')) return reply({user:{permissionId:'fixture-owner',emailAddress:
+    if (url.pathname.endsWith('/about')) return reply({user:{permissionId:mode === 'owner-wrong-id' ? 'unapproved-owner' : 'fixture-owner',emailAddress:
       ['account','owner-wrong'].includes(mode) ? 'other@example.test' : 'owner@example.test'}});
     if (url.pathname.endsWith('/generateIds')) { reserves++; return reply({ids:['fixture_pilot_file_id']}); }
     if (url.pathname === '/drive/v3/files' && method === 'GET') {
       assert.match(url.searchParams.get('q'),/GeunLog_분석용\.json/);
-      return reply({files:mode === 'owner-duplicate' ? [{id:'other-device'}] : remote ? [{id:remote.id}] : []});
+      const files = !remote || mode === 'owner-missing' ? [] : [{id:remote.id}];
+      if (mode === 'owner-duplicate') files.push({id:'other-device'});
+      return reply({files,...(mode === 'owner-paginated' ? {nextPageToken:'more'} : {}),
+        ...(mode === 'owner-incomplete' ? {incompleteSearch:true} : {})});
     }
     if (url.pathname.endsWith('/permissions')) {
-      const permissions = [{id:'fixture-owner',role:'owner',type:'user'}];
+      const permissions = [{id:mode === 'owner-wrong-id' ? 'unapproved-owner' : 'fixture-owner',role:'owner',type:'user'}];
       if (['acl','owner-acl'].includes(mode)) permissions.push({id:'other',role:'reader',type:'user'});
       return reply({permissions});
     }
@@ -106,10 +113,11 @@ async function fixture(browser, width, mode) {
     seedExisting() {
       version = 4;
       remoteBody = 'prior analysis';
-      remote = {id:'fixture_pilot_file_id',name:'GeunLog_분석용.json',mimeType:'application/json',size:'124',
+      remote = {id:mode === 'owner-wrong-file' ? 'wrong-fixture-file' : fixtureId,name:'GeunLog_분석용.json',mimeType:'application/json',size:'124',
         sha256Checksum: sha('prior analysis'),
-        appProperties:{geunlogBinding:'9eb81909-3b69-49b3-9d77-8a1ce4022c1f'},ownedByMe:true,shared:false,
-        trashed:false,owners:[{permissionId:'fixture-owner'}],parents:['fixture-root'],capabilities:{canEdit:true}};
+        appProperties:{geunlogBinding:mode === 'owner-wrong-binding' ? '6a819909-3b69-49b3-9d77-8a1ce4022c1f' : fixtureBinding},
+        ownedByMe:true,shared:false,
+        trashed:false,owners:[{permissionId:mode === 'owner-wrong-id' ? 'unapproved-owner' : 'fixture-owner'}],parents:['fixture-root'],capabilities:{canEdit:true}};
     },
     externalChange() { version++; remote.sha256Checksum = sha('external edit'); },
     async seedV188(){
@@ -136,7 +144,7 @@ async function openOwner(page, key) {
   return page.locator('#driveSyncSettings');
 }
 async function connectOwner(card) {
-  await card.getByRole('button',{name:'연결 준비',exact:true}).click();
+  await card.getByRole('button',{name:'Google Drive 연결',exact:true}).click();
   await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
 }
 async function checkOwnerLayout(card, width, state) {
@@ -182,8 +190,8 @@ async function seedOwnerRecord(page, date, name) {
   }])), {date,name});
 }
 const mediaRequests = requests => requests.filter(r => /^(PUT|PATCH) \/upload\//.test(r));
-async function reconnectInstalledApp(browser, width, mode, outcome) {
-  const f = await fixture(browser,width,mode);
+async function reconnectInstalledApp(browser, width, mode, outcome, auto = false) {
+  const f = await fixture(browser,width,mode,auto);
   try {
     f.seedExisting();
     const rollsOver = outcome === 'success' && width === 390;
@@ -196,25 +204,33 @@ async function reconnectInstalledApp(browser, width, mode, outcome) {
       card = await openOwner(f.page);
     }
     const records = await f.page.evaluate(() => localStorage.getItem('bulk-routine-log-v1'));
-    await card.getByText('이 앱에서 기존 Drive 파일 연결',{exact:true}).click();
-    await card.getByLabel('GeunLog 전용 링크').fill(origin+path+'#drive-sync='+invite);
-    await card.getByLabel('기존 분석 JSON의 Drive 링크').fill('https://drive.google.com/file/d/fixture_pilot_file_id/view');
-    assert(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-    if (outcome === 'success') await card.screenshot({path:'test-results/drive-reconnect-form-'+width+'.png'});
-    await card.getByRole('button',{name:'이 앱에서 연결 준비',exact:true}).click();
+    assert.equal(await card.locator('[data-drive-file]').count(),0);
+    if (auto) {
+      assert(!(await card.locator('[data-drive-reconnect]').isVisible()));
+      assert(await card.getByRole('button',{name:'Google Drive 연결'}).isVisible());
+    } else {
+      await card.getByText('전용 링크로 기존 Drive 파일 연결',{exact:true}).click();
+      await card.getByLabel('GeunLog 전용 링크').fill(origin+path+'#drive-sync='+invite);
+      assert(await f.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      if (outcome === 'success') await card.screenshot({path:'test-results/drive-reconnect-form-'+width+'.png'});
+      await card.getByRole('button',{name:'이 앱에서 연결 준비',exact:true}).click();
+    }
+    if (auto && outcome === 'success') await checkOwnerLayout(card,width,'auto-ready');
     assert.deepEqual(f.google,[]);
     assert.equal(await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key)),null);
     await connectOwner(card);
-    if (outcome === 'acl') {
+    if (['acl','missing','duplicate','paginated','incomplete'].includes(outcome)) {
       await card.getByText(/파일 또는 권한 확인/).waitFor();
-    } else if (outcome === 'wrong') {
+    } else if (['wrong','wrong-file','wrong-binding','wrong-id'].includes(outcome)) {
       await card.getByText(/연결한 계정과 플랜/).waitFor();
     } else {
       await card.getByText('전송 동의 필요',{exact:true}).waitFor();
       assert(await card.locator('[data-drive-transfer-notice]').isVisible());
       assert.equal(await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key)),null);
       assert.deepEqual(f.sent,[]);
-      if (outcome === 'success') await checkOwnerLayout(card,width,'transfer-consent');
+      assert.equal(await card.locator('[data-drive-notes]').isChecked(),false);
+      assert(await card.locator('[data-drive-notes]').isDisabled());
+      if (outcome === 'success') await checkOwnerLayout(card,width,auto?'auto-consent':'transfer-consent');
       if (outcome === 'conflict') f.externalChange();
       await card.getByRole('button',{name:/동기화 ON/}).click();
       if (outcome === 'empty') {
@@ -225,8 +241,11 @@ async function reconnectInstalledApp(browser, width, mode, outcome) {
       else if (outcome === 'conflict') await card.getByText(/파일이 외부에서 바뀌었어요/).waitFor();
       else {
         await card.getByText('동기화 완료',{exact:true}).waitFor();
-        await checkOwnerLayout(card,width,'transfer-done');
+        await checkOwnerLayout(card,width,auto?'auto-done':'transfer-done');
         assert.equal(f.sent.length,1);
+        const bound = await f.page.evaluate(()=>JSON.parse(localStorage.getItem(GeunLogDrive.key)));
+        assert.equal(bound.fileId,fixtureId);
+        if(auto) {assert.equal(bound.enrollment,'owner-v1');assert(!Object.hasOwn(bound,'ownerPermit'));}
         assert.equal(f.sent[0].days.length,28);
         assert(f.sent[0].days.some(day=>day.workoutSets.some(set=>set.name==='Synthetic install press')));
         assert.match(await card.getByRole('link',{name:'Drive 파일 열기'}).getAttribute('href'),/fixture_pilot_file_id$/);
@@ -276,7 +295,7 @@ async function reconnectInstalledApp(browser, width, mode, outcome) {
     assert.deepEqual(f.counts,{creates:0,reserves:0});
     assert.equal(await f.page.evaluate(() => localStorage.getItem('bulk-routine-log-v1')),records);
     assert.deepEqual(f.errors,[]);
-    console.log('PASS installed app reconnect '+width+'px '+outcome+' (file ID, consent, record preservation)');
+    console.log('PASS '+(auto?'automatic':'one-link fallback')+' installed app reconnect '+width+'px '+outcome+' (file ID, consent, record preservation)');
     if (outcome==='success') console.log('PASS '+width+'px '+(rollsOver?'KST midnight rollover':'record deletion')+' blocks upload, preserves file ID/body/SHA-256 and resumes on a newly saved workout');
   } finally { await f.context.close(); }
 }
@@ -316,6 +335,7 @@ async function exerciseNoteConsent(browser, width) {
     await panel.screenshot({path:'test-results/drive-notes-'+state+'-'+width+'.png'});
   };
   try {
+    f.seedExisting();
     await f.page.clock.setFixedTime(new Date(stamp));
     const card = await openOwner(f.page,invite);
     const checkbox = card.getByRole('checkbox',{name:'체형 측정 메모 포함'});
@@ -471,11 +491,44 @@ async function exerciseNoteConsent(browser, width) {
     const body = await f.page.evaluate(legacyKey=>JSON.parse(localStorage.getItem(legacyKey)),legacyKey);
     assert.deepEqual(body.records, width===390 ? rows : rows.map(row=>row.id==='body-one'?{...row,note:''}:row));
     assert.equal(await f.page.evaluate(logKey=>localStorage.getItem(logKey),logKey),workout);
-    assert.deepEqual(f.counts,{creates:1,reserves:1});
+    assert.deepEqual(f.counts,{creates:0,reserves:0});
     assert.deepEqual(f.errors,[]);
     console.log('PASS '+width+'px private measurement notes opt-in, update, deletion, OFF, offline and reauthentication');
     if (width===390) console.log('PASS notes conflict/412, previous tab revocation, empty-window preservation, and new epoch OFF');
   } finally { await f.context.close(); }
+}
+
+async function existingV192Connection(browser) {
+  const f=await fixture(browser,390,'owner-v2',true);
+  try {
+    f.seedExisting();
+    await f.page.clock.setFixedTime(new Date('2026-12-07T03:00:00Z'));
+    let card=await openOwner(f.page);
+    const stored=await f.page.evaluate(({id,fileId,permit,checksum})=>{
+      const binding={version:1,id,fileId,ownerPermit:permit,epoch:'v192-epoch',plan:'기본',
+        planList:localStorage.getItem('bulk-routine-profiles-v1'),accountId:'fixture-owner',ready:true,
+        parent:'fixture-root',remoteVersion:'4',etag:'"4"',checksum};
+      const notes={enabled:true,status:'sent',revision:'v192-note-revision',id,accountId:binding.accountId,
+        epoch:binding.epoch,plan:binding.plan,planList:binding.planList};
+      const values={[GeunLogDrive.key]:JSON.stringify(binding),[GeunLogDrive.notesKey+fileId]:JSON.stringify(notes)};
+      for(const [key,value] of Object.entries(values))localStorage.setItem(key,value);
+      return values;
+    },{id:fixtureBinding,fileId:fixtureId,permit:invite,checksum:sha('prior analysis')});
+    card=await openOwner(f.page);
+    await card.getByText('재인증 필요',{exact:true}).waitFor();
+    assert(await card.locator('[data-drive-notes]').isChecked());
+    assert(!await card.locator('[data-drive-reconnect]').isVisible());
+    assert.deepEqual(await f.page.evaluate(keys=>Object.fromEntries(keys.map(key=>[key,localStorage.getItem(key)])),Object.keys(stored)),stored);
+    assert.deepEqual(f.google,[]);
+    await connectOwner(card);
+    await card.getByText(/최근 운동·체형 기록이 없어/).waitFor();
+    assert(await card.locator('[data-drive-notes]').isChecked());
+    assert.deepEqual(await f.page.evaluate(keys=>Object.fromEntries(keys.map(key=>[key,localStorage.getItem(key)])),Object.keys(stored)),stored);
+    assert.deepEqual(f.sent,[]);
+    assert.deepEqual(f.counts,{creates:0,reserves:0});
+    assert.deepEqual(f.errors,[]);
+    console.log('PASS v192 existing owner connection and note consent survive v193 automatic path without reset or upload');
+  } finally {await f.context.close();}
 }
 
 async function main() {
@@ -540,6 +593,7 @@ async function main() {
     for (const width of [320,390]) {
       const f = await fixture(browser,width,'owner-v2');
       try {
+        f.seedExisting();
         await f.page.clock.setFixedTime(new Date('2026-12-07T03:00:00Z'));
         let card = await openOwner(f.page,'ab'.repeat(24));
         assert(await card.locator('[data-drive-connect]').isDisabled());
@@ -568,7 +622,7 @@ async function main() {
         assert.equal(f.sent[0].days.length,28);
         assert(f.sent[0].days.some(day=>day.workoutSets.some(set=>set.name==='Synthetic press')));
         assert(!JSON.stringify(f.sent[0]).includes('DO NOT SEND'));
-        assert.deepEqual(f.counts,{creates:1,reserves:1});
+        assert.deepEqual(f.counts,{creates:0,reserves:0});
         const persisted=await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key));
         assert(!persisted.includes('synthetic-token'));
         await f.context.setOffline(true);
@@ -580,7 +634,7 @@ async function main() {
         await connectOwner(card);
         await card.getByText('동기화 완료',{exact:true}).waitFor();
         assert.equal(f.sent.length,1);
-        assert.deepEqual(f.counts,{creates:1,reserves:1});
+        assert.deepEqual(f.counts,{creates:0,reserves:0});
         await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
         await card.getByText('꺼짐',{exact:true}).waitFor();
         await f.page.evaluate(() => localStorage.removeItem('bulk-routine-log-v1'));
@@ -595,17 +649,18 @@ async function main() {
       } finally {await f.context.close();}
     }
     for(const [mode,message] of [
-      ['owner-wrong',/연결한 계정과 플랜/], ['owner-duplicate',/이미 있어요/],
+      ['owner-wrong',/연결한 계정과 플랜/], ['owner-duplicate',/파일 또는 권한 확인/],
       ['owner-acl',/파일 또는 권한 확인/], ['owner-version',/파일이 외부에서 바뀌었어요/],
       ['owner-race',/파일이 외부에서 바뀌었어요/]
     ]) {
       const f=await fixture(browser,390,mode);
       try {
+        f.seedExisting();
         await f.page.clock.setFixedTime(new Date('2026-12-07T03:00:00Z'));
         const card=await openOwner(f.page,invite);
         if (mode==='owner-race') await seedOwnerRecord(f.page,'2026-12-07','Synthetic ETag test');
         await connectOwner(card);
-        if(mode!=='owner-wrong') await card.getByRole('button',{name:/동기화 ON/}).click();
+        if(mode==='owner-race') await card.getByRole('button',{name:/동기화 ON/}).click();
         await card.getByText(message).waitFor();
         if(['owner-wrong','owner-duplicate'].includes(mode)) assert.deepEqual(f.counts,{creates:0,reserves:0});
         assert.deepEqual(f.sent,[]);
@@ -615,6 +670,7 @@ async function main() {
     for (const width of [320,390]) {
       const f=await fixture(browser,width,'owner-race');
       try {
+        f.seedExisting();
         await f.page.clock.setFixedTime(new Date('2026-12-07T03:00:00Z'));
         const card=await openOwner(f.page,invite);
         await seedOwnerRecord(f.page,'2026-12-07','Synthetic ETag test');
@@ -629,7 +685,14 @@ async function main() {
     for (const [mode,outcome] of [['owner-v2','empty'],['owner-v2','conflict'],['owner-acl','acl'],['owner-wrong','wrong']]) {
       await reconnectInstalledApp(browser,390,mode,outcome);
     }
+    for (const width of [320,390]) await reconnectInstalledApp(browser,width,'owner-v2','success',true);
+    for (const [mode,outcome] of [['owner-missing','missing'],['owner-duplicate','duplicate'],['owner-paginated','paginated'],
+      ['owner-incomplete','incomplete'],['owner-acl','acl'],['owner-wrong-id','wrong-id'],['owner-wrong-file','wrong-file'],
+      ['owner-wrong-binding','wrong-binding'],['owner-v2','conflict'],['owner-v2','empty']]) {
+      await reconnectInstalledApp(browser,390,mode,outcome,true);
+    }
     for (const width of [320,390]) await exerciseNoteConsent(browser,width);
+    await existingV192Connection(browser);
   } finally { await browser.close(); }
 }
 fs.mkdirSync('test-results',{recursive:true});
