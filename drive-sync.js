@@ -153,6 +153,9 @@ const GeunLogDrive = (() => {
       return b;
     };
     const save = b => storage.setItem(key, JSON.stringify(b));
+    const expandedScope = ownerMode && existingOnly;
+    const sameBinding = (a, b) => Boolean(a && b && ['epoch','id','fileId','accountId','plan','planList'].every(k => a[k] === b[k]));
+    const matchesPlan = (binding, target = profile(binding)) => target.name === binding.plan && target.list === binding.planList;
     const halted = b => storage.getItem(stopKey) === b.epoch;
     const invalid = b => storage.getItem(invalidKey) === b.id;
     const currentToken = () => token && token.expires > clock();
@@ -166,7 +169,7 @@ const GeunLogDrive = (() => {
       const sameTarget = stored && stored.id === binding.id && stored.accountId === binding.accountId;
       const sameConnection = sameTarget && stored.epoch === binding.epoch && stored.plan === binding.plan &&
         stored.planList === binding.planList && !halted(binding) && !invalid(binding);
-      const enabled = Boolean(sameConnection && stored.enabled === true);
+      const enabled = Boolean(sameConnection && stored.enabled === true && typeof stored.revision === 'string' && stored.revision);
       const status = enabled ? (stored.status === 'sent' ? 'sent' : 'on') :
         sameTarget && (stored.enabled || stored.status === 'pending') ? 'pending' :
         sameConnection && stored.status === 'clean' ? 'clean' : 'off';
@@ -185,7 +188,7 @@ const GeunLogDrive = (() => {
           const current = noteState(binding);
           if (current.revision !== expected.revision || current.enabled === enabled) return false;
           if (enabled) {
-            if (!currentToken()) fail('auth');
+            if (!currentToken() || authorizing || selected || terminal) fail('auth');
             guard(binding, token);
           }
           saveNotes(binding, {enabled, status: enabled ? 'on' : 'pending', revision: uuid()});
@@ -206,7 +209,7 @@ const GeunLogDrive = (() => {
       if (!ownerMode) return;
       await notesLock(() => {
         const live = read();
-        if (!live || live.epoch !== binding.epoch || live.fileId !== binding.fileId || halted(live) || invalid(live)) return;
+        if (!sameBinding(live, binding) || halted(live) || invalid(live) || !matchesPlan(live)) return;
         const current = noteState(live);
         if (current.revision !== intent.revision || current.enabled !== intent.enabled) return;
         if (current.status === 'pending' && !includesNotes) {
@@ -226,18 +229,20 @@ const GeunLogDrive = (() => {
               !halted(binding) && !invalid(binding) && online())};
         }
       } catch { /* Malformed consent is never used to enable transmission. */ }
-      render({code, message: codes[code], selected, notes, binding: binding && {
+      const scopePending = Boolean(expandedScope && binding?.ready && !halted(binding) && !invalid(binding) && !notes?.enabled);
+      const scopeConsent = scopePending && notes?.canEnable && !selected && !authorizing ?
+        {fileId: binding.fileId, epoch: binding.epoch, revision: notes.revision} : null;
+      render({code, message: codes[code], selected: selected && {account: selected.account, plan: selected.plan, transfer: Boolean(selected.transfer)}, notes, scopePending, scopeConsent, binding: binding && {
         plan: binding.plan, last: binding.last, readyFile: binding.ready && binding.fileId, stopped: halted(binding)
       }, account: token?.account?.label ?? null});
     }
     function guard(binding, session) {
-      const active = profile();
       const live = read();
-      if (stopped || session !== token || live?.epoch !== binding.epoch || (existingOnly &&
-          (live?.fileId !== binding.fileId || live?.id !== binding.id)) || halted(binding) || invalid(binding) ||
-          session.epoch !== binding.epoch || session.account.id !== binding.accountId || active.name !== binding.plan ||
-          active.list !== binding.planList || (existingOnly &&
-            (session.verifiedFileId !== binding.fileId || session.verifiedBindingId !== binding.id))) fail('binding');
+      if (stopped || session !== token || !live || (existingOnly ? !sameBinding(live, binding) :
+          !sameBinding({...live, fileId: binding.fileId}, binding)) || halted(binding) || invalid(binding) ||
+          session.epoch !== binding.epoch || session.account.id !== binding.accountId || !matchesPlan(binding) || (existingOnly &&
+            (session.verifiedFileId !== binding.fileId || session.verifiedBindingId !== binding.id ||
+             session.verifiedPlan !== binding.plan || session.verifiedPlanList !== binding.planList))) fail('binding');
       if (!currentToken()) fail('auth');
       if (!online()) fail('offline');
     }
@@ -252,7 +257,6 @@ const GeunLogDrive = (() => {
       view('off', binding);
     }
     async function authorize() {
-      const intent = profile();
       token = selected = null;
       stopped = terminal = false;
       clearTimeout(timer);
@@ -263,15 +267,18 @@ const GeunLogDrive = (() => {
       try {
         if (!online()) fail('offline');
         if (!locks?.request) fail('unsupported');
+        const original = read();
+        const intent = profile(original);
+        if (original && (invalid(original) || !matchesPlan(original, intent))) fail('binding');
         const access = await identity();
         if (attempt.signal.aborted) return;
         const account = await drive.account(access.value, attempt.signal);
         if (verifyAccount && !await verifyAccount(account)) fail('binding');
-        const active = profile(), binding = read();
+        const binding = read(), active = profile(binding);
         if (attempt.signal.aborted) return;
-        if (active.name !== intent.name || active.list !== intent.list ||
-            (binding && (invalid(binding) || binding.accountId !== account.id || binding.plan !== active.name ||
-              binding.planList !== active.list))) fail('binding');
+        if ((original ? !sameBinding(original, binding) : binding) ||
+            active.name !== intent.name || active.list !== intent.list ||
+            (binding && (invalid(binding) || binding.accountId !== account.id || !matchesPlan(binding, active)))) fail('binding');
         token = {...access, account};
         let transfer;
         if (existingOnly) {
@@ -279,10 +286,9 @@ const GeunLogDrive = (() => {
           // incomplete binding requires recovery, not a new remote file.
           if (binding && (!binding.ready || !binding.fileId)) fail('remote');
           const checkTransfer = () => {
-            const active = profile(), live = read();
+            const live = read(), active = profile(binding);
             if (attempt.signal.aborted || stopped || !currentToken() || token.value !== access.value ||
-                (binding ? !live || live.epoch !== binding.epoch || live.fileId !== binding.fileId ||
-                  live.id !== binding.id || invalid(live) : live) ||
+                (binding ? !sameBinding(live, binding) || invalid(live) : live) ||
                 active.name !== intent.name || active.list !== intent.list) fail('binding');
             if (!online()) fail('offline');
           };
@@ -304,6 +310,8 @@ const GeunLogDrive = (() => {
           token.verifiedFileId = fileId;
           token.verifiedBindingId = remote.body.appProperties.geunlogBinding;
           token.verifiedPriorEpoch = binding?.epoch ?? null;
+          token.verifiedPlan = intent.name;
+          token.verifiedPlanList = intent.list;
           if (!binding) {
             transfer = {id: token.verifiedBindingId, fileId, ready: true,
               parent: remote.body.parents[0], remoteVersion: remote.body.version, checksum: remote.body.sha256Checksum,
@@ -313,11 +321,13 @@ const GeunLogDrive = (() => {
         if (ownerMode && binding && !halted(binding) &&
             (ownerPermit ? binding.ownerPermit === ownerPermit : enrollment && binding.enrollment === enrollment)) {
           token.epoch = binding.epoch;
+          authorizing = false;
           view('ready', binding);
           schedule(0);
           return;
         }
-        selected = {account: account.label, plan: intent.name, planList: intent.list, transfer};
+        selected = {account: account.label, plan: intent.name, planList: intent.list, transfer,
+          prior: binding, consentRaw: expandedScope ? storage.getItem(notesKey + (binding ?? transfer).fileId) : null};
         view('consent');
       } catch (error) {
         if (!attempt.signal.aborted) view(error.driveCode || 'auth');
@@ -331,27 +341,50 @@ const GeunLogDrive = (() => {
       const intent = selected, session = token;
       try {
         await exclusive(async () => {
+          const check = () => {
+            const old = read(), active = profile(old);
+            if (stopped || session !== token || intent !== selected || !currentToken() ||
+                active.name !== intent.plan || active.list !== intent.planList ||
+                (old && (invalid(old) || old.accountId !== session.account.id || !matchesPlan(old, active) || intent.transfer)) ||
+                (intent.prior ? !sameBinding(old, intent.prior) : old)) fail('binding');
+            if (existingOnly && ((old?.epoch ?? null) !== session.verifiedPriorEpoch ||
+                (old ?? intent.transfer)?.fileId !== session.verifiedFileId ||
+                (old ?? intent.transfer)?.id !== session.verifiedBindingId ||
+                session.verifiedPlan !== active.name || session.verifiedPlanList !== active.list)) fail('binding');
+            return {old, active};
+          };
+          check();
           if (intent.transfer) {
-            const stamp = sourceStamp();
-            if (!hasRecords(payload(await snapshot())) || stamp !== sourceStamp()) fail('empty');
+            const target = {plan: intent.plan, planList: intent.planList};
+            const stamp = sourceStamp(target);
+            if (!hasRecords(payload(await snapshot(target))) || stamp !== sourceStamp(target)) fail('empty');
           }
-          const active = profile(), old = read();
-          if (stopped || session !== token || intent !== selected || !currentToken() ||
-              active.name !== intent.plan || active.list !== intent.planList ||
-              (old && (old.accountId !== session.account.id || old.plan !== intent.plan ||
-                old.planList !== intent.planList))) fail('binding');
-          // A lifecycle revocation never rebinds retained file IDs to a replacement plan.
-          if (old && (invalid(old) || intent.transfer)) fail('binding');
-          if (existingOnly && ((old?.epoch ?? null) !== session.verifiedPriorEpoch ||
-              (old ?? intent.transfer)?.fileId !== session.verifiedFileId ||
-              (old ?? intent.transfer)?.id !== session.verifiedBindingId)) fail('binding');
-          const epoch = uuid();
-          save({...old, ...intent.transfer, ...(ownerPermit ? {ownerPermit} : {}),
-            ...(enrollment ? {enrollment} : {}), version: 1,
-            id: old?.id ?? intent.transfer?.id ?? uuid(), epoch,
-            accountId: session.account.id, plan: active.name, planList: active.list});
-          session.epoch = epoch;
-          selected = null;
+          const commit = () => {
+            const {old, active} = check();
+            const epoch = uuid();
+            const next = {...old, ...intent.transfer, ...(ownerPermit ? {ownerPermit} : {}),
+              ...(enrollment ? {enrollment} : {}), version: 1,
+              id: old?.id ?? intent.transfer?.id ?? uuid(), epoch,
+              accountId: session.account.id, plan: active.name, planList: active.list};
+            if (expandedScope) {
+              // Stage a consent for the new epoch, then commit the binding. Older tabs
+              // cannot use the staged consent against their old epoch. No upload on failure.
+              const k = notesKey + next.fileId;
+              const previous = storage.getItem(k);
+              if (previous !== intent.consentRaw) fail('binding');
+              saveNotes(next, {enabled: true, status: 'on', revision: uuid()});
+              const staged = storage.getItem(k);
+              try { save(next); } catch (error) {
+                if (storage.getItem(k) === staged) {
+                  if (previous === null) storage.removeItem(k); else storage.setItem(k, previous);
+                }
+                throw error;
+              }
+            } else save(next);
+            session.epoch = epoch;
+            selected = null;
+          };
+          if (expandedScope) await notesLock(commit); else commit();
         });
         schedule(0);
       } catch (error) { view(error.driveCode || 'failed'); }
@@ -445,16 +478,16 @@ const GeunLogDrive = (() => {
             }
             if (binding.etag !== remote.etag || binding.remoteVersion !== remote.body.version ||
                 binding.checksum !== (remote.body.sha256Checksum ?? null)) fail('race');
-            const stamp = sourceStamp();
+            const stamp = sourceStamp(binding);
             const noteIntent = ownerMode ? noteState(binding) : {enabled: false, status: 'off'};
-            const analysis = payload(await snapshot(), noteIntent.enabled);
+            const analysis = payload(await snapshot(binding), noteIntent.enabled);
             guard(binding, session);
-            if (stamp !== sourceStamp()) return schedule(0);
+            if (stamp !== sourceStamp(binding)) return schedule(0);
             if (!hasRecords(analysis)) return view('empty', binding);
             const body = JSON.stringify(analysis);
             const contentHash = await digest(body);
             guard(binding, session);
-            if (stamp !== sourceStamp()) return schedule(0);
+            if (stamp !== sourceStamp(binding)) return schedule(0);
             const includesNotes = noteIntent.enabled &&
               analysis.days.some(day => day.bodyMeasurements.some(row => Object.hasOwn(row, 'note')));
             if (binding.hash === contentHash && noteIntent.status !== 'pending') {
@@ -465,10 +498,10 @@ const GeunLogDrive = (() => {
             const wire = JSON.stringify({...JSON.parse(body), exportedAt: new Date(clock()).toISOString(), transferId: uuid()});
             const wireHash = await digest(wire);
             guard(binding, session);
-            if (stamp !== sourceStamp()) return schedule(0);
+            if (stamp !== sourceStamp(binding)) return schedule(0);
             const startWrite = () => {
               guard(binding, session);
-              if (signal.reason === 'notes-changed' || stamp !== sourceStamp()) return null;
+              if (signal.reason === 'notes-changed' || stamp !== sourceStamp(binding)) return null;
               if (ownerMode) {
                 const latest = noteState(read());
                 if (latest.revision !== noteIntent.revision || latest.enabled !== noteIntent.enabled) return null;
@@ -495,7 +528,7 @@ const GeunLogDrive = (() => {
             await acknowledgeNotes(binding, noteIntent, includesNotes);
             failures = 0;
             view('done', binding);
-            if (stamp !== sourceStamp()) schedule(0);
+            if (stamp !== sourceStamp(binding)) schedule(0);
           } catch (error) {
             if (signal.reason !== 'notes-changed') throw error;
             schedule(0);
@@ -523,6 +556,12 @@ const GeunLogDrive = (() => {
       try {
         const b = read();
         if (!b && !selected && !token && !operation) return;
+        if (!replaced && b) {
+          // Selection-only changes are not a change of the bound plan.
+          // Revocation and invalidation markers are still authoritative.
+          if (halted(b) || invalid(b)) return externalStop();
+          return;
+        }
         if (replaced && b) storage.setItem(invalidKey, b.id);
         invalidate();
       } catch { view('failed'); }
@@ -552,7 +591,7 @@ const GeunLogDrive = (() => {
       authorizing = false;
       refresh();
     }
-    return {authorize, confirm, sync, schedule, lifecycle, disconnect, refresh, externalStop, setNotes, notesChanged};
+    return {authorize, confirm, sync, schedule, lifecycle, disconnect, refresh, externalStop, approveScope: expected => setNotes(true, expected), notesChanged};
   }
 
   function googleIdentity(clientId) {
