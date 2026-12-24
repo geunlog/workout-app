@@ -361,6 +361,7 @@ const GeunLogDrive = (() => {
       check();
       if (!remote) return null;
       const f = remote.body;
+      if (existingOnly && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(f.appProperties?.geunlogBinding ?? '')) fail('remote');
       if (f.id !== binding.fileId || f.name !== fileName || f.mimeType !== 'application/json' ||
           f.ownedByMe !== true || f.shared !== false || f.trashed !== false || f.driveId ||
           f.capabilities?.canEdit !== true || f.owners?.[0]?.permissionId !== binding.accountId ||

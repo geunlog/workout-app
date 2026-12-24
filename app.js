@@ -6691,7 +6691,8 @@ function estimateSession(day) {
     setInterval(() => {
       if (document.hidden) return;
       try {
-        if (localStorage.getItem(restoreJournalKey) !== null) return;
+        // Unconnected users never scan their analysis source for Drive changes.
+        if (localStorage.getItem(GeunLogDrive.key) === null || localStorage.getItem(restoreJournalKey) !== null) return;
         const next = sourceStamp();
         if (next !== last) { last = next; client.schedule(); }
       } catch { /* Local features remain available if storage cannot be read. */ }

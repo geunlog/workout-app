@@ -81,6 +81,23 @@ const writes=f=>f.calls.filter(c=>/^(POST|PUT|PATCH) /.test(c));
     await c.authorize();assert(['remote','binding'].includes(f.state.code));await c.confirm();await c.sync();
     assert.deepEqual(writes(f),[]);assert(!f.data.has(key));assert.equal(f.checksum,before);assert.equal(f.version,7);c.disconnect();
   }
+  // Existing v192 bindings cannot be used to bypass the new exact-file gate.
+  const legacy={version:1,id:binding,fileId:'wrong-file',ownerPermit:permit,epoch:'legacy-epoch',
+    accountId:owner,plan:'기본',planList:'["기본"]',ready:true,parent:'fixture-root',
+    remoteVersion:'7',etag:'"7"',checksum:sha('previous synthetic content')};
+  const prior=fixture({id:'wrong-file',prior:[[key,JSON.stringify(legacy)]]}),pc=await prior.start();
+  await pc.authorize();assert.equal(prior.state.code,'binding');
+  assert.deepEqual(prior.calls,['GET /drive/v3/about']);assert.deepEqual(writes(prior),[]);
+  assert.equal(prior.data.get(key),JSON.stringify(legacy));pc.disconnect();
+  const invalidLegacy={...legacy,id:'invalid-app-binding',fileId:file};
+  const inv=fixture({uuid:'invalid-app-binding',prior:[[key,JSON.stringify(invalidLegacy)]]}),ic=await inv.start();
+  await ic.authorize();assert.equal(inv.state.code,'remote');assert.deepEqual(writes(inv),[]);ic.disconnect();
+  // No same-epoch local target substitution can ride an already verified session.
+  const swap=fixture(),sc=await swap.start();await sc.authorize();await sc.confirm();
+  const original=JSON.parse(swap.data.get(key));
+  swap.data.set(key,JSON.stringify({...original,fileId:'wrong-file'}));
+  await sc.sync();assert.equal(swap.state.code,'binding');assert.deepEqual(writes(swap),[]);
+  sc.disconnect();
   const empty=fixture({corrupt:true}),c=await empty.start();await c.authorize();await c.confirm();
   assert.equal(empty.state.code,'empty');assert.deepEqual(writes(empty),[]);assert(!empty.data.has(key));c.disconnect();
   console.log('PASS actual production controller: pinned owner/file and runtime app UUID, obsolete invites do not grant access, no requests on init, consent, no reserve/create, wrong account/file/app UUID, ACL/list completeness and empty protection');
