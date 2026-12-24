@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const {chromium} = require('playwright');
+const {execFileSync} = require('node:child_process');
 
 const origin = 'http://localhost:8765';
 const path = '/workout-app/';
@@ -26,7 +27,8 @@ async function fixture(browser, width, mode) {
     if (url.origin === origin) {
       const asset = url.pathname.split('/').at(-1) || 'index.html';
       if (!supported.has(asset)) return route.fulfill({status:404});
-      let body = fs.readFileSync(asset);
+      const legacy = url.searchParams.has('legacy') || url.searchParams.get('v') === '193';
+      let body = legacy ? execFileSync('git',['show','f000c3b33e93d1ace6bca2f425071a7d8e9f72c7:'+asset]) : fs.readFileSync(asset);
       if (asset === 'drive-sync.js') {
         body = body.toString().replace(/\/\* PILOT_CONFIG \*\/ \{[^}]+\}/, '/* PILOT_CONFIG */ ' + JSON.stringify(config));
       }
@@ -218,8 +220,8 @@ async function reconnectInstalledApp(browser, width, mode, outcome) {
       assert(await card.locator('[data-drive-transfer-notice]').isVisible());
       assert.equal(await f.page.evaluate(() => localStorage.getItem(GeunLogDrive.key)),null);
       assert.deepEqual(f.sent,[]);
-      assert.equal(await card.locator('[data-drive-notes]').isChecked(),false);
-      assert(await card.locator('[data-drive-notes]').isDisabled());
+      assert.equal(await card.locator('[data-drive-notes]').count(),0);
+      assert.match(await card.locator('[data-drive-transfer-notice]').textContent(),/체형 측정 메모 원문/);
       if (outcome === 'success') await checkOwnerLayout(card,width,'auto-consent');
       if (outcome === 'conflict') f.externalChange();
       if (outcome === 'binding-change') f.changeAppBinding();
@@ -292,202 +294,200 @@ async function reconnectInstalledApp(browser, width, mode, outcome) {
   } finally { await f.context.close(); }
 }
 
+// Real app; all data and network access isolated. A genuine v193 page
+// exercises revocation and cross-version stop markers, not a replacement UI.
 async function exerciseNoteConsent(browser, width) {
   const f = await fixture(browser,width,'owner-v2');
-  const date = '2026-12-07';
-  const legacyKey = 'geunlog-body-v1';
-  const logKey = 'bulk-routine-log-v1';
-  const note = '합성 메모: 외식\n정확한 칼로리 모름';
-  const replacement = '합성 메모: 수정';
-  const stamp = '2026-12-07T03:00:00Z';
-  const rows = [
+  const date='2026-12-07', stamp='2026-12-07T03:00:00Z';
+  const note='합성 메모: 외식\n정확한 칼로리 모름', replacement='합성 메모: 수정';
+  const rows=[
     {id:'body-one',at:date+'T08:00',weight:80,waist:87,note,createdAt:stamp,updatedAt:stamp},
     {id:'body-two',at:date+'T08:00',weight:81,note:'두 번째 합성 메모',createdAt:stamp,updatedAt:stamp},
     {id:'body-three',at:date+'T09:00',weight:82,note:'',createdAt:stamp,updatedAt:stamp},
     {id:'body-four',at:date+'T10:00',muscle:40,note:'체성분 전용 메모',createdAt:stamp,updatedAt:stamp}
   ];
-  const workout = JSON.stringify([{date,dayKey:'mon',entries:[{id:'notes-press',n:'Synthetic notes press',m:'가슴',
-    w:'32',reps:'8',note:'전송 금지 운동 메모'}]}]);
-  const seedBody = records => f.page.evaluate(({legacyKey,records}) => {
-    localStorage.setItem(legacyKey,JSON.stringify({version:1,baseline:null,records}));
-  },{legacyKey,records});
-  const latest = () => f.sent.at(-1);
-  const measurements = data => data.days.find(day => day.date===date).bodyMeasurements;
-  const noteFields = data => measurements(data).map(row => row.note);
-  const screenshot = async (card,state) => {
-    const panel = card.locator('.drive-measurement-notes');
-    assert(await panel.evaluate(root => {
-      const visible = [...root.querySelectorAll('label,button')].filter(el => el.getClientRects().length);
-      const checkbox = root.querySelector('input[type="checkbox"]');
-      const box = checkbox.getBoundingClientRect();
-      return getComputedStyle(checkbox).appearance !== 'none' && box.width === 20 && box.height === 20 &&
-        document.documentElement.scrollWidth <= innerWidth + 1 &&
-        visible.every(el => el.getBoundingClientRect().height >= 44);
-    }));
-    await panel.screenshot({path:'test-results/drive-notes-'+state+'-'+width+'.png'});
-  };
+  const log=(name,w)=>JSON.stringify([{date,dayKey:'mon',entries:[{id:name,n:name,m:'가슴',w:String(w),reps:'8',note:'전송 금지 운동 메모'}]}]);
+  const bodyKey='geunlog-body-v1', logKey='bulk-routine-log-v1', otherKey=logKey+'::별도';
+  const bindingKey='geunlog-drive-binding-v1', nk='geunlog-drive-measurement-notes-v1:'+fixtureId, stop='geunlog-drive-stopped-v1';
+  const seedBody=records=>f.page.evaluate(({bodyKey,records})=>localStorage.setItem(bodyKey,JSON.stringify({version:1,baseline:null,records})),{bodyKey,records});
+  const latest=()=>f.sent.at(-1), day=data=>data.days.find(d=>d.date===date);
+  const noteFields=data=>data?day(data).bodyMeasurements.map(row=>row.note):[];
+  const workouts=data=>day(data).workoutSets.map(row=>row.name);
+  async function waitWire(predicate) {
+    for(let i=0;i<60;i++){
+      if(latest()&&predicate(latest()))return;
+      await f.page.waitForTimeout(200);
+    }
+    assert(latest()&&predicate(latest()),'expected synthetic wire payload');
+  }
+  const legacyPage=async()=>{const p=await f.context.newPage();await p.clock.setFixedTime(new Date(stamp));
+    await p.goto(origin+path+'?legacy=1');await p.locator('#btnSettings').click();return p;};
   try {
-    f.seedExisting();
-    await f.page.clock.setFixedTime(new Date(stamp));
-    const card = await openOwner(f.page);
-    const checkbox = card.getByRole('checkbox',{name:'체형 측정 메모 포함'});
-    const noteStatus = card.locator('[data-drive-notes-status]');
-    const generalStatus = card.locator('[data-drive-status]');
-    const getNoteStatus = text => noteStatus.getByText(text).waitFor();
-    const optIn = async () => {
-      await checkbox.click();
-      await card.getByRole('button',{name:'동의하고 메모 포함'}).click();
-      await getNoteStatus('메모 전송 완료');
-    };
-    assert.equal(await checkbox.isChecked(),false);
-    assert(await checkbox.isDisabled());
+    f.seedExisting();await f.page.clock.setFixedTime(new Date(stamp));
+    let card=await openOwner(f.page);
+    await f.page.evaluate(({date,logKey,otherKey,one,two})=>{
+      localStorage.setItem('bulk-routine-profiles-v1',JSON.stringify(['기본','별도']));
+      localStorage.setItem(logKey,one);localStorage.setItem(otherKey,two);
+    },{date,logKey,otherKey,one:log('Target press',32),two:log('Other private press',77)});
     await seedBody(rows);
-    await f.page.evaluate(({logKey,workout})=>localStorage.setItem(logKey,workout),{logKey,workout});
-    await connectOwner(card);
-    await card.getByRole('button',{name:/동기화 ON/}).click();
-    await generalStatus.getByText('동기화 완료').waitFor();
-    await getNoteStatus('메모 포함 꺼짐');
-    await screenshot(card,'off');
-    const firstFile = f.fileState();
-    assert.deepEqual(noteFields(latest()),[undefined,undefined,undefined]);
-    await checkbox.focus();
-    await checkbox.press('Space');
-    await card.getByRole('button',{name:'동의하고 메모 포함'}).waitFor();
-    assert(await card.getByRole('button',{name:'동의하고 메모 포함'}).evaluate(el=>el===document.activeElement));
-    await screenshot(card,'consent');
-    assert.equal(await checkbox.isChecked(),false);
-    assert.deepEqual(f.fileState(),firstFile);
-    await card.getByRole('button',{name:'취소'}).click();
-    assert.equal(await checkbox.isChecked(),false);
-    await optIn();
-    await screenshot(card,'sent');
+    card=await openOwner(f.page);
+    assert.equal(await card.locator('[data-drive-notes], .drive-measurement-notes').count(),0);
+    const general=card.locator('[data-drive-status]');
+    const done=()=>general.getByText('동기화 완료',{exact:true}).waitFor();
+    const scope=card.getByRole('button',{name:'변경 범위에 동의',exact:true});
+    const agree=async()=>{await scope.click();await waitWire(data=>noteFields(data).includes('두 번째 합성 메모'));await done();assert(!await scope.isVisible());};
+    if(width===390){
+      // v193 user who never opted into notes. Preserve epoch / file and old scope.
+      await f.page.evaluate(({id,fileId,checksum,bindingKey,nk})=>{
+        const binding={version:1,id,fileId,enrollment:'owner-v1',epoch:'v193-epoch',plan:'기본',
+          planList:localStorage.getItem('bulk-routine-profiles-v1'),accountId:'fixture-owner',ready:true,
+          parent:'fixture-root',remoteVersion:'4',etag:'"4"',checksum};
+        localStorage.setItem(bindingKey,JSON.stringify(binding));
+        localStorage.setItem(nk,JSON.stringify({enabled:false,status:'clean',revision:'legacy-off',
+          id,accountId:binding.accountId,epoch:binding.epoch,plan:binding.plan,planList:binding.planList}));
+      },{id:fixtureBinding,fileId:fixtureId,checksum:sha('prior analysis'),bindingKey,nk});
+      card=await openOwner(f.page);await connectOwner(card);await done();
+      assert.deepEqual(noteFields(latest()),[undefined,undefined,undefined]);
+      await scope.waitFor();await checkOwnerLayout(card,width,'v194-scope-pending');
+      const before=f.fileState();await scope.focus();assert.deepEqual(f.fileState(),before);
+      await scope.press('Enter');await waitWire(data=>noteFields(data).includes(note));await done();
+      assert.equal(await f.page.evaluate(key=>JSON.parse(localStorage.getItem(key)).epoch,bindingKey),'v193-epoch');
+      assert(!await scope.isVisible());
+    } else {
+      await connectOwner(card);await general.getByText('전송 동의 필요',{exact:true}).waitFor();
+      assert.deepEqual(f.sent,[]);assert.match(await card.locator('[data-drive-transfer-notice]').textContent(),/체형 측정 메모 원문/);
+      await checkOwnerLayout(card,width,'v194-general-consent');
+      await card.getByRole('button',{name:/동기화 ON/}).click();await done();
+      assert(!await scope.isVisible()); // no extra acknowledgement for a new connection
+    }
+    await checkOwnerLayout(card,width,'v194-synced');
+    const first=f.fileState(), bound=await f.page.evaluate(k=>JSON.parse(localStorage.getItem(k)),bindingKey);
     assert.deepEqual(noteFields(latest()),[note,'두 번째 합성 메모',undefined]);
     assert(!JSON.stringify(latest()).includes('체성분 전용 메모'));
     assert(!JSON.stringify(latest()).includes('전송 금지 운동 메모'));
-    assert.deepEqual(latest().days.find(day=>day.date===date).workoutSets,
-      [{name:'Synthetic notes press',weight:32,repetitions:8}]);
-    const noteBody = latest();
+    assert.deepEqual(workouts(latest()),['Target press']);
+    // Pause remote metadata before dispatch and switch the actual UI plan.
+    const gate=f.pauseMetadata();
+    await card.getByRole('button',{name:'지금 동기화'}).click();
+    try {
+      await Promise.race([gate.started,f.page.waitForTimeout(7000).then(()=>{throw Error('metadata did not start');})]);
+      await f.page.locator('.profile-select[data-name="별도"]').click();
+      await f.page.locator('.profile-select[data-name="별도"][aria-pressed=true]').waitFor();
+      await f.page.evaluate(({key,value})=>localStorage.setItem(key,value),{key:logKey,value:log('Target updated',34)});
+    } finally {gate.release();}
+    await waitWire(data=>workouts(data).includes('Target updated'));await done();
+    assert.deepEqual(workouts(latest()),['Target updated']);
+    assert.equal(await card.locator('[data-drive-plan]').textContent(),'동기화 대상: 기본');
+    assert.equal(await f.page.evaluate(k=>localStorage.getItem(k),stop),null);
+    assert.equal((await f.page.evaluate(k=>JSON.parse(localStorage.getItem(k)),bindingKey)).epoch,bound.epoch);
+    await checkOwnerLayout(card,width,'v194-other-plan');
+    const noOther=f.fileState();
+    await f.page.evaluate(({key,value})=>localStorage.setItem(key,value),{key:otherKey,value:log('Other updated',99)});
+    await f.page.waitForTimeout(2600);
+    assert.deepEqual(f.fileState(),noOther);
+    // Manual analysis export is still the selected UI plan (not the Drive target).
+    const download=f.page.waitForEvent('download');
+    await f.page.locator('#btnAnalysisExport').click();
+    const manual=JSON.parse(fs.readFileSync(await (await download).path(),'utf8'));
+    assert.equal(manual.activePlan,'별도');assert(day(manual).workoutSets.some(set=>set.name==='Other updated'));
+    // Shared body changes keep the bound workout records and update/deletion of notes.
     await seedBody(rows.map(row=>row.id==='body-one'?{...row,note:replacement}:row));
-    await f.page.waitForFunction(() => document.querySelector('[data-drive-notes-status]').textContent==='메모 전송 완료');
-    await f.page.waitForFunction(() => document.querySelector('[data-drive-status]').textContent==='동기화 완료');
-    for (let i=0; i<20 && !noteFields(latest()).includes(replacement); i++) await f.page.waitForTimeout(250);
-    assert.deepEqual(noteFields(latest()),[replacement,'두 번째 합성 메모',undefined]);
+    await waitWire(data=>noteFields(data).includes(replacement));
     await seedBody(rows.map(row=>row.id==='body-one'?{...row,note:''}:row));
-    for (let i=0; i<20 && noteFields(latest()).includes(replacement); i++) await f.page.waitForTimeout(250);
-    assert.deepEqual(noteFields(latest()),[undefined,'두 번째 합성 메모',undefined]);
-
-    const beforeOffline = f.fileState();
-    await f.context.setOffline(true);
-    await generalStatus.getByText(/오프라인/).waitFor();
-    await checkbox.click();
-    await getNoteStatus(/메모 제거 대기.*오프라인/);
-    await screenshot(card,'offline-pending');
-    assert.deepEqual(f.fileState(),beforeOffline);
-    await f.page.clock.setFixedTime(new Date('2026-12-07T04:02:00Z'));
-    await f.context.setOffline(false);
-    await getNoteStatus(/메모 제거 대기.*재인증/);
-    await screenshot(card,'auth-pending');
-    await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
-    await getNoteStatus('메모 제외 완료');
-    await screenshot(card,'clean');
-    assert.equal(f.fileState().id,firstFile.id);
-    assert.equal(f.fileState().sha256,sha(f.fileState().body));
-    assert.deepEqual(noteFields(latest()),[undefined,undefined,undefined]);
-
-    if (width===390) {
-      fs.writeFileSync('test-results/drive-measurement-notes-on.json',JSON.stringify(noteBody,null,2));
+    await waitWire(data=>noteFields(data)[0]===undefined&&noteFields(data)[1]==='두 번째 합성 메모');
+    assert.deepEqual(workouts(latest()),['Target updated']);await done();
+    // Reauthentication while another plan is selected must keep the prior target.
+    card=await openOwner(f.page);await general.getByText('재인증 필요',{exact:true}).waitFor();
+    await connectOwner(card);await done();assert.equal(await card.locator('[data-drive-plan]').textContent(),'동기화 대상: 기본');
+    assert(!await scope.isVisible());
+    if(width===390){
+      const priorNoteBody=latest(), previous=f.fileState();
+      const oldPage=await legacyPage(), oldCard=oldPage.locator('#driveSyncSettings');
+      const checkbox=oldCard.getByRole('checkbox',{name:'체형 측정 메모 포함'});
+      assert(await checkbox.isChecked());
+      await f.context.setOffline(true);await general.getByText(/오프라인/).waitFor();
+      await checkbox.click();await oldCard.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();
+      assert.deepEqual(f.fileState(),previous);await checkOwnerLayout(card,width,'v194-offline');
+      await f.page.clock.setFixedTime(new Date('2026-12-07T04:02:00Z'));await oldPage.close();
+      await f.context.setOffline(false);await general.getByText('재인증 필요',{exact:true}).waitFor();
+      await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
+      await waitWire(data=>noteFields(data).every(n=>n===undefined));await done();await scope.waitFor();
+      assert.equal(f.fileState().id,first.id);
+      const comparable=data=>{const {exportedAt,transferId,...body}=structuredClone(data);
+        for(const d of body.days)for(const r of d.bodyMeasurements)delete r.note;return body;};
+      assert.deepEqual(comparable(priorNoteBody),comparable(latest()));
+      fs.writeFileSync('test-results/drive-measurement-notes-on.json',JSON.stringify(priorNoteBody,null,2));
       fs.writeFileSync('test-results/drive-measurement-notes-off.json',JSON.stringify(latest(),null,2));
-      const comparable = data => {
-        const {exportedAt,transferId,...body} = structuredClone(data);
-        for (const day of body.days) for (const row of day.bodyMeasurements) delete row.note;
-        return body;
-      };
-      assert.deepEqual(comparable(noteBody),comparable(latest()));
-      await optIn();
-      const priorConflict = f.fileState();
-      f.rejectWriteOnce();
-      await checkbox.click();
-      await generalStatus.getByText(/파일이 외부에서 바뀌었어요/).waitFor();
-      await getNoteStatus(/메모 제거 대기/);
-      await screenshot(card,'conflict-pending');
-      assert.deepEqual(f.fileState(),priorConflict);
-      await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
-      await getNoteStatus('메모 제외 완료');
-
-      await optIn();
-      const otherPage = await f.context.newPage();
-      await otherPage.clock.setFixedTime(new Date('2026-12-07T04:02:00Z'));
-      const otherCard = await openOwner(otherPage);
-      const otherCheckbox = otherCard.getByRole('checkbox',{name:'체형 측정 메모 포함'});
-      assert(await otherCheckbox.isChecked());
-      const boundary = f.sent.length;
-      const gate = f.pauseMetadata();
-      await card.getByRole('button',{name:'지금 동기화',exact:true}).click();
+      await agree();
+      // A real old tab revokes during a delayed read; 412 and old-scope cleanup remain safe.
+      let old=await legacyPage(), oldToggle=old.locator('#driveSyncSettings').getByRole('checkbox',{name:'체형 측정 메모 포함'});
+      const boundary=f.sent.length, delayed=f.pauseMetadata();
+      await card.getByRole('button',{name:'지금 동기화'}).click();
       try {
-        await Promise.race([gate.started, f.page.waitForTimeout(5000).then(() => {
-          throw Error('The previous tab did not start its metadata check');
-        })]);
-        await otherCheckbox.click();
-        await otherCard.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();
-      } finally { gate.release(); }
-      await getNoteStatus('메모 제외 완료');
-      assert(f.sent.length>boundary);
-      assert(f.sent.slice(boundary).every(data=>noteFields(data).every(value=>value===undefined)));
-      await otherPage.close();
-
-      await optIn();
-      const oldFile = f.fileState();
-      await f.page.evaluate(({legacyKey,logKey})=>{
-        localStorage.removeItem(legacyKey);
-        localStorage.removeItem(logKey);
-      },{legacyKey,logKey});
-      await generalStatus.getByText(/최근 운동·체형 기록이 없어/).waitFor();
-      await checkbox.click();
-      await getNoteStatus(/메모 제거 대기/);
-      await generalStatus.getByText(/최근 운동·체형 기록이 없어/).waitFor();
-      assert.deepEqual(f.fileState(),oldFile);
-      await seedBody(rows);
-      await f.page.evaluate(({logKey,workout})=>localStorage.setItem(logKey,workout),{logKey,workout});
-      await getNoteStatus('메모 제외 완료');
-
-      await optIn();
-      await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
-      await getNoteStatus(/메모 제거 대기/);
+        await Promise.race([delayed.started,f.page.waitForTimeout(7000).then(()=>{throw Error('metadata did not start');})]);
+        await oldToggle.click();
+        await old.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();
+      } finally {delayed.release();}
+      await waitWire(data=>noteFields(data).every(n=>n===undefined));await done();
+      assert(f.sent.slice(boundary).every(data=>noteFields(data).every(n=>n===undefined)));
+      await old.close();
+      await agree();
+      old=await legacyPage();oldToggle=old.locator('#driveSyncSettings').getByRole('checkbox',{name:'체형 측정 메모 포함'});
+      const conflict=f.fileState();f.rejectWriteOnce();await oldToggle.click();
+      await old.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();await old.close();
+      await general.getByText(/파일이 외부에서 바뀌었어요/).waitFor();
+      assert.deepEqual(f.fileState(),conflict);
       await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
-      await card.getByRole('button',{name:/동기화 ON/}).click();
-      await getNoteStatus('메모 제외 완료');
-      assert.equal(await checkbox.isChecked(),false);
-      assert.deepEqual(noteFields(latest()),[undefined,undefined,undefined]);
-      for (const scope of ['accountId','plan','fileId']) {
-        const writesBefore = f.sent.length;
-        await f.page.evaluate(scope => {
-          const binding = JSON.parse(localStorage.getItem(GeunLogDrive.key));
-          const currentKey = GeunLogDrive.notesKey + binding.fileId;
-          localStorage.removeItem(currentKey);
-          const key = scope==='fileId' ? GeunLogDrive.notesKey+'unrelated-file' : currentKey;
-          localStorage.setItem(key,JSON.stringify({...binding,[scope]:'different',enabled:true,status:'sent',
-            revision:'other-scope-'+scope}));
-          window.dispatchEvent(new StorageEvent('storage',{key:currentKey,storageArea:localStorage}));
-        },scope);
-        assert.equal(await checkbox.isChecked(),false);
-        await generalStatus.getByText('동기화 완료').waitFor();
-        assert(f.sent.slice(writesBefore).every(data=>noteFields(data).every(value=>value===undefined)));
-      }
-      await optIn();
-      await checkbox.click();
-      await getNoteStatus('메모 제외 완료');
-      await card.getByRole('button',{name:'자동 동기화 끄기'}).click();
-      await getNoteStatus('메모 포함 꺼짐');
-      console.log('PASS note consent is scoped to account, plan, file and connection epoch');
+      await waitWire(data=>noteFields(data).every(n=>n===undefined));await done();await agree();
+      // Empty target, even when another plan has records, must preserve the remote file.
+      old=await legacyPage();oldToggle=old.locator('#driveSyncSettings').getByRole('checkbox',{name:'체형 측정 메모 포함'});
+      await f.page.evaluate(({bodyKey,logKey})=>{localStorage.removeItem(bodyKey);localStorage.removeItem(logKey);},{bodyKey,logKey});
+      await general.getByText(/최근 운동·체형 기록이 없어/).waitFor();
+      const empty=f.fileState();await oldToggle.click();
+      await old.locator('[data-drive-notes-status]').getByText(/메모 제거 대기/).waitFor();await old.close();
+      await general.getByText(/최근 운동·체형 기록이 없어/).waitFor();assert.deepEqual(f.fileState(),empty);
+      await seedBody(rows);await f.page.evaluate(({key,value})=>localStorage.setItem(key,value),{key:logKey,value:log('Target updated',34)});
+      await waitWire(data=>noteFields(data).every(n=>n===undefined));await done();
+      await agree();
+      // Explicit OFF retains the marker; only general consent on reconnect enables notes.
+      await card.getByRole('button',{name:'자동 동기화 끄기'}).click();await general.getByText('꺼짐',{exact:true}).waitFor();
+      await card.getByRole('button',{name:'Google 계정 선택',exact:true}).click();
+      await general.getByText('전송 동의 필요',{exact:true}).waitFor();
+      await card.getByRole('button',{name:/동기화 ON/}).click();await done();
+      assert(!await scope.isVisible());assert.equal(await card.locator('[data-drive-plan]').textContent(),'동기화 대상: 기본');
+      // A v193 open tab observes ACTIVE_PROFILE_KEY changes and may still revoke.
+      old=await legacyPage();
+      await f.page.locator('.profile-select[data-name="기본"]').click();
+      await general.getByText('꺼짐',{exact:true}).waitFor();
+      const stopped=await f.page.evaluate(k=>localStorage.getItem(k),stop);
+      assert(stopped);await old.close();
+      // No auto resurrect on a subsequent view switch.
+      await f.page.locator('.profile-select[data-name="별도"]').click();
+      await general.getByText('꺼짐',{exact:true}).waitFor();
+      assert.equal(await f.page.evaluate(k=>localStorage.getItem(k),stop),stopped);
     }
-    const body = await f.page.evaluate(legacyKey=>JSON.parse(localStorage.getItem(legacyKey)),legacyKey);
-    assert.deepEqual(body.records, width===390 ? rows : rows.map(row=>row.id==='body-one'?{...row,note:''}:row));
-    assert.equal(await f.page.evaluate(logKey=>localStorage.getItem(logKey),logKey),workout);
-    assert.deepEqual(f.counts,{creates:0,reserves:0});
-    assert.deepEqual(f.errors,[]);
-    console.log('PASS '+width+'px private measurement notes opt-in, update, deletion, OFF, offline and reauthentication');
-    if (width===390) console.log('PASS notes conflict/412, previous tab revocation, empty-window preservation, and new epoch OFF');
-  } finally { await f.context.close(); }
+    assert.equal(f.fileState().id,first.id);assert.equal(sha(f.fileState().body),f.fileState().sha256);
+    assert(f.sent.every(data=>workouts(data).every(name=>!name.startsWith('Other'))));
+    assert.deepEqual(f.counts,{creates:0,reserves:0});assert.deepEqual(f.errors,[]);
+    const original=await f.page.evaluate(({logKey,otherKey})=>[localStorage.getItem(logKey),localStorage.getItem(otherKey)],{logKey,otherKey});
+    assert.equal(original[0],log('Target updated',34));assert.equal(original[1],log('Other updated',99));
+    if(width===320){
+      const beforeDelete=f.fileState();
+      await f.page.locator('.btn-hist-del[data-name="기본"]').click();
+      await f.page.locator('dialog .confirm-destructive').click();
+      await f.page.locator('.profile-select[data-name="기본"]').waitFor({state:'detached'});
+      await f.page.waitForFunction(()=>!!localStorage.getItem('geunlog-drive-invalid-binding-v1'));
+      assert.equal(await f.page.evaluate(k=>localStorage.getItem(k),otherKey),log('Other updated',99));
+      await f.page.waitForTimeout(1200);assert.deepEqual(f.fileState(),beforeDelete);
+    }
+    console.log('PASS '+width+'px v194 general consent, fixed target during view switch and delayed read, manual export, notes edit/delete, reauth and source preservation');
+    if(width===390)console.log('PASS v193 old scope migration, actual old tab revocation/offline/412/empty window, explicit OFF/reconnect and old-tab stop marker');
+  } catch(error) {
+    await f.page.locator('#driveSyncSettings').screenshot({path:'test-results/drive-v194-failure-'+width+'.png'}).catch(()=>{});
+    console.error('v194 browser state',await f.page.locator('[data-drive-status]').textContent().catch(()=>''),
+      'writes:',f.sent.length,'media requests:',mediaRequests(f.google).length);
+    throw error;
+  } finally {await f.context.close();}
 }
 
 async function existingV192Connection(browser) {
@@ -508,18 +508,20 @@ async function existingV192Connection(browser) {
     },{id:fixtureBinding,fileId:fixtureId,permit:invite,checksum:sha('prior analysis')});
     card=await openOwner(f.page);
     await card.getByText('재인증 필요',{exact:true}).waitFor();
-    assert(await card.locator('[data-drive-notes]').isChecked());
+    assert.equal(await card.locator('[data-drive-notes]').count(),0);
+    assert(!await card.getByRole('button',{name:'변경 범위에 동의'}).isVisible());
     assert(!await card.locator('[data-drive-reconnect]').isVisible());
     assert.deepEqual(await f.page.evaluate(keys=>Object.fromEntries(keys.map(key=>[key,localStorage.getItem(key)])),Object.keys(stored)),stored);
     assert.deepEqual(f.google,[]);
     await connectOwner(card);
     await card.getByText(/최근 운동·체형 기록이 없어/).waitFor();
-    assert(await card.locator('[data-drive-notes]').isChecked());
+    assert.equal(await card.locator('[data-drive-notes]').count(),0);
+    assert(!await card.getByRole('button',{name:'변경 범위에 동의'}).isVisible());
     assert.deepEqual(await f.page.evaluate(keys=>Object.fromEntries(keys.map(key=>[key,localStorage.getItem(key)])),Object.keys(stored)),stored);
     assert.deepEqual(f.sent,[]);
     assert.deepEqual(f.counts,{creates:0,reserves:0});
     assert.deepEqual(f.errors,[]);
-    console.log('PASS v192 existing owner connection and note consent survive v193 automatic path without reset or upload');
+    console.log('PASS v192 existing owner connection and note consent survive v194 automatic path without reset or upload');
   } finally {await f.context.close();}
 }
 

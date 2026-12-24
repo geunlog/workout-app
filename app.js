@@ -6554,12 +6554,16 @@ function estimateSession(day) {
     return completed;
   }
 
-  function analysisSnapshot(days, clock = new Date()) {
-    checkProfileSnapshot();
+  function analysisForProfile(days, clock, profile) {
     const settings = CaloriePlan.read();
     settings.goals = CaloriePlan.effectiveGoals(settings);
-    return CaloriePlan.analyze({days, clock, profile: activeProfile, settings,
-      body: BodyTracker.read(), completed: completedSets(activeProfile)});
+    return CaloriePlan.analyze({days, clock, profile, settings,
+      body: BodyTracker.read(), completed: completedSets(profile)});
+  }
+
+  function analysisSnapshot(days, clock = new Date()) {
+    checkProfileSnapshot();
+    return analysisForProfile(days, clock, activeProfile);
   }
 
   async function initDriveSync() {
@@ -6574,55 +6578,57 @@ function estimateSession(day) {
     const sync = find('[data-drive-now]');
     const open = find('[data-drive-open]');
     const transferNotice = find('[data-drive-transfer-notice]');
-    const notesToggle = find('[data-drive-notes]');
-    const notesStatus = find('[data-drive-notes-status]');
-    const notesConsent = find('[data-drive-notes-consent]');
-    const notesAgree = find('[data-drive-notes-agree]');
-    let notes, notesIntent;
-    function closeNotesConsent() {
-      notesIntent = null;
-      notesConsent.hidden = true;
-    }
-    const profile = () => {
-      checkProfileSnapshot();
-      return {name: activeProfile, list: localStorage.getItem(PROFILES_KEY)};
+    const scopeNotice = find('[data-drive-scope-notice]');
+    let scopeIntent, generalConsent = false;
+    // The bound target is independent of the selected UI plan. Read the
+    // authoritative list and target log, not stale in-memory UI selections.
+    const profile = binding => {
+      if (!binding) {
+        checkProfileSnapshot();
+        return {name: activeProfile, list: localStorage.getItem(PROFILES_KEY)};
+      }
+      const list = localStorage.getItem(PROFILES_KEY);
+      const names = JSON.parse(list);
+      if (!Array.isArray(names) || names.filter(name => name === binding.plan).length !== 1 ||
+          list !== binding.planList) throw Object.assign(Error('동기화 대상 플랜 확인 필요'), {driveCode:'binding'});
+      return {name: binding.plan, list};
     };
-    const relevant = name => name === LOG_KEY || name === BodyTracker.key ||
-      name === 'geunlog-body-v1' || name === CaloriePlan.key || name === CaloriePlan.deletionKey;
-    const sourceStamp = () => JSON.stringify([CaloriePlan.today(), ...[LOG_KEY, BodyTracker.key, 'geunlog-body-v1',
-      CaloriePlan.key, CaloriePlan.deletionKey, restoreJournalKey].map(key => localStorage.getItem(key))]);
+    const bound = () => JSON.parse(localStorage.getItem(GeunLogDrive.key));
+    const targetLog = binding => keyFor('bulk-routine-log-v1', profile(binding).name);
+    const relevant = name => name === BodyTracker.key || name === 'geunlog-body-v1' ||
+      name === CaloriePlan.key || name === CaloriePlan.deletionKey || name === restoreJournalKey ||
+      (bound() && name === targetLog(bound()));
+    const sourceStamp = binding => JSON.stringify([CaloriePlan.today(), profile(binding), ...[
+      targetLog(binding), BodyTracker.key, 'geunlog-body-v1', CaloriePlan.key, CaloriePlan.deletionKey,
+      restoreJournalKey].map(key => localStorage.getItem(key))]);
 
     connect.disabled = false;
     status.textContent = '꺼짐';
     const client = GeunLogDrive.controller({...integration, storage: localStorage, locks: navigator.locks, profile, sourceStamp,
-      snapshot: () => navigator.locks.request(BodyTracker.key, () => {
+      snapshot: binding => navigator.locks.request(BodyTracker.key, () => {
         if (localStorage.getItem(restoreJournalKey) !== null) throw Error('복원 확인 필요');
-        return analysisSnapshot(28);
+        return analysisForProfile(28, new Date(), profile(binding).name);
       }),
       online: () => navigator.onLine,
       render(state) {
         status.textContent = state.message;
-        notes = state.notes;
-        notesToggle.checked = Boolean(notes?.enabled);
-        notesToggle.disabled = !notes?.enabled && !notes?.canEnable;
-        const noteMessages = {off: '메모 포함 꺼짐', on: '메모 포함 켜짐', sent: '메모 전송 완료',
-          pending: '메모 제거 대기', clean: '메모 제외 완료'};
-        notesStatus.textContent = noteMessages[notes?.status ?? 'off'];
-        if (notes?.status === 'pending') {
-          if (state.code === 'empty' || state.code === 'off' || state.code === 'binding' || state.code === 'race' ||
-              state.code === 'remote') notesStatus.textContent += ' · 필요하면 Drive에서 기존 파일을 직접 관리해 주세요.';
-          else if (state.code === 'offline' || state.code === 'auth') notesStatus.textContent += ' · ' + state.message;
-        }
-        if (notesIntent && (!notes?.canEnable || notesIntent.fileId !== notes.fileId ||
-            notesIntent.epoch !== notes.epoch || notesIntent.revision !== notes.revision)) closeNotesConsent();
-        find('[data-drive-notes-account]').textContent = state.account ?? '';
-        if (notes?.fileId) find('[data-drive-notes-file]').href = 'https://drive.google.com/open?id=' + encodeURIComponent(notes.fileId);
         const name = state.selected?.plan ?? state.binding?.plan;
-        find('[data-drive-details]').textContent = [state.selected?.account || state.account, name,
+        find('[data-drive-plan]').textContent = name ? '동기화 대상: ' + name : '';
+        find('[data-drive-details]').textContent = [state.selected?.account || state.account,
           state.binding?.last && '마지막 성공 ' + new Date(state.binding.last).toLocaleString('ko-KR')]
           .filter(Boolean).join(' · ');
-        consent.hidden = !state.selected;
-        transferNotice.hidden = !state.selected?.transfer;
+        scopeIntent = state.scopeConsent;
+        generalConsent = Boolean(state.selected);
+        scopeNotice.hidden = !state.scopePending || generalConsent;
+        scopeNotice.textContent = state.notes?.status === 'pending' ?
+          '이전 메모 제외 요청이 남아 있어요. 변경 범위에 동의하기 전에는 메모를 전송하지 않습니다.' :
+          '메모를 제외한 기존 동의 범위가 적용됩니다. 측정 메모도 전송하려면 변경 범위에 동의해주세요.';
+        consent.hidden = !generalConsent && !scopeIntent;
+        consent.textContent = generalConsent ? '동기화 ON · 동의하고 전송' : '변경 범위에 동의';
+        transferNotice.hidden = !generalConsent;
+        transferNotice.textContent = state.selected?.transfer ?
+          '기존 비공개 파일을 확인했어요. 표시된 플랜의 기록과 체형 측정 메모 원문 전송에 동의하면 같은 파일을 갱신합니다.' :
+          '표시된 플랜의 기록과 체형 측정 메모 원문을 비공개 파일에 전송합니다.';
         disconnect.hidden = !state.binding && !state.selected && !state.account;
         sync.hidden = !state.binding || state.binding.stopped;
         sync.disabled = ['busy', 'auth', 'binding', 'remote', 'race', 'offline', 'duplicate', 'empty'].includes(state.code);
@@ -6647,30 +6653,7 @@ function estimateSession(day) {
       } catch { status.textContent = 'Google 연결을 준비하지 못했어요.'; }
       finally { connecting = connect.disabled = false; }
     };
-    notesToggle.onchange = async () => {
-      const enable = notesToggle.checked;
-      notesToggle.checked = Boolean(notes?.enabled);
-      if (!notes) return;
-      if (enable && notes.canEnable) {
-        notesIntent = notes;
-        notesConsent.hidden = false;
-        notesAgree.focus();
-      } else if (!enable) {
-        closeNotesConsent();
-        await client.setNotes(false, notes);
-      }
-    };
-    notesAgree.onclick = async () => {
-      const intent = notesIntent;
-      closeNotesConsent();
-      await client.setNotes(true, intent);
-      notesToggle.focus();
-    };
-    find('[data-drive-notes-cancel]').onclick = () => {
-      closeNotesConsent();
-      notesToggle.focus();
-    };
-    consent.onclick = () => client.confirm();
+    consent.onclick = () => generalConsent ? client.confirm() : client.approveScope(scopeIntent);
     disconnect.onclick = () => client.disconnect();
     sync.onclick = () => client.sync();
     window.addEventListener('storage', event => {
@@ -6678,8 +6661,11 @@ function estimateSession(day) {
       if (event.key === null || event.key === PROFILES_KEY) client.lifecycle(true);
       else if (event.key === ACTIVE_PROFILE_KEY) client.lifecycle();
       else if (event.key === GeunLogDrive.stopKey || event.key === GeunLogDrive.invalidKey) client.externalStop();
+      else if (event.key === GeunLogDrive.key) client.refresh();
       else if (event.key.startsWith(GeunLogDrive.notesKey)) client.notesChanged();
-      else if (relevant(event.key)) client.schedule();
+      else {
+        try { if (relevant(event.key)) client.schedule(); } catch { client.refresh(); }
+      }
     });
     window.addEventListener('online', client.refresh);
     window.addEventListener('offline', client.refresh);
@@ -6693,7 +6679,7 @@ function estimateSession(day) {
       try {
         // Unconnected users never scan their analysis source for Drive changes.
         if (localStorage.getItem(GeunLogDrive.key) === null || localStorage.getItem(restoreJournalKey) !== null) return;
-        const next = sourceStamp();
+        const next = sourceStamp(bound());
         if (next !== last) { last = next; client.schedule(); }
       } catch { /* Local features remain available if storage cannot be read. */ }
     }, 1800);

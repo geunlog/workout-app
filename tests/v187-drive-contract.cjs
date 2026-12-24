@@ -24,9 +24,12 @@ const notesChanges = JSON.parse(notesRaw);
 const simplifyRaw = fs.readFileSync('tests/v193-drive-simplify-delta.json');
 assert.equal(crypto.createHash('sha256').update(simplifyRaw).digest('hex'), '05fdfd9fa44d6b958291a7145ab009574368fbc3460b58d2ce5b550bb310af81');
 const simplifyChanges = JSON.parse(simplifyRaw);
+const convenienceRaw = fs.readFileSync('tests/v194-drive-convenience-delta.json');
+assert.equal(crypto.createHash('sha256').update(convenienceRaw).digest('hex'), '5517cf4b74b30f7b34e57beff83c718c1303bbb444863564966eaa8209f5a7ba');
+const convenienceChanges = JSON.parse(convenienceRaw);
 function read(file) {
   let source = fs.readFileSync(file, 'utf8');
-  for (const {before, after} of [...(simplifyChanges[file] || []), ...(notesChanges[file] || []), ...(reconnectChanges[file] || []), ...(ownerUiChanges[file] || []), ...(ownerChanges[file] || []), ...(etagChanges[file] || []), ...(pilotChanges[file] || []), ...(changes[file] || [])]) {
+  for (const {before, after} of [...(convenienceChanges[file] || []), ...(simplifyChanges[file] || []), ...(notesChanges[file] || []), ...(reconnectChanges[file] || []), ...(ownerUiChanges[file] || []), ...(ownerChanges[file] || []), ...(etagChanges[file] || []), ...(pilotChanges[file] || []), ...(changes[file] || [])]) {
     assert(after.length);
     assert.equal(source.split(after).length - 1, 1, 'unique pinned Drive change');
     source = source.replace(after, before);
