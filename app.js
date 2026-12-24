@@ -6562,9 +6562,9 @@ function estimateSession(day) {
       body: BodyTracker.read(), completed: completedSets(activeProfile)});
   }
 
-  async function initDriveSync(setup) {
+  async function initDriveSync() {
     const ui = document.getElementById('driveSyncSettings');
-    const integration = typeof GeunLogDrive === 'undefined' ? null : await GeunLogDrive.production(setup);
+    const integration = typeof GeunLogDrive === 'undefined' ? null : await GeunLogDrive.production();
     if (!integration) return null;
     const find = selector => ui.querySelector(selector);
     const status = find('[data-drive-status]');
@@ -6583,7 +6583,6 @@ function estimateSession(day) {
       notesIntent = null;
       notesConsent.hidden = true;
     }
-    find('[data-drive-reconnect]').hidden = true;
     const profile = () => {
       checkProfileSnapshot();
       return {name: activeProfile, list: localStorage.getItem(PROFILES_KEY)};
@@ -6641,6 +6640,7 @@ function estimateSession(day) {
           await integration.prepare();
           prepared = true;
           connect.textContent = 'Google 계정 선택';
+          status.textContent = 'Google 계정 선택 버튼을 눌러 연결을 계속하세요.';
           return;
         }
         await client.authorize();
@@ -6691,7 +6691,8 @@ function estimateSession(day) {
     setInterval(() => {
       if (document.hidden) return;
       try {
-        if (localStorage.getItem(restoreJournalKey) !== null) return;
+        // Unconnected users never scan their analysis source for Drive changes.
+        if (localStorage.getItem(GeunLogDrive.key) === null || localStorage.getItem(restoreJournalKey) !== null) return;
         const next = sourceStamp();
         if (next !== last) { last = next; client.schedule(); }
       } catch { /* Local features remain available if storage cannot be read. */ }
@@ -6700,35 +6701,15 @@ function estimateSession(day) {
     return client;
   }
   var driveSync = null, settingUpDriveSync = false;
-  async function checkDriveSync(setup) {
+  async function checkDriveSync() {
     if (driveSync || settingUpDriveSync) return;
     settingUpDriveSync = true;
-    try { driveSync = await initDriveSync(setup); }
+    try { driveSync = await initDriveSync(); }
     catch { /* Drive setup failure does not block local records. */ }
     finally { settingUpDriveSync = false; }
   }
   window.addEventListener('hashchange', () => checkDriveSync());
   checkDriveSync();
-  document.querySelector('[data-drive-reconnect-form]').addEventListener('submit', async event => {
-    event.preventDefault();
-    if (driveSync || settingUpDriveSync) return;
-    const form = event.currentTarget;
-    const submit = form.querySelector('button[type=submit]');
-    const setup = {invite: form.querySelector('[data-drive-invite]').value.trim(),
-      file: form.querySelector('[data-drive-file]').value.trim()};
-    submit.disabled = true;
-    try {
-      await checkDriveSync(setup);
-      if (driveSync) {
-        form.reset();
-        document.querySelector('#driveSyncSettings [data-drive-connect]').focus();
-      } else {
-        document.querySelector('#driveSyncSettings [data-drive-status]').textContent =
-          '링크를 확인해 주세요. 전용 링크와 기존 분석 파일 링크가 모두 필요해요.';
-      }
-    } finally { submit.disabled = false; }
-  });
-
   async function initDrivePilot() {
     if (typeof GeunLogDrive === 'undefined') return;
     const ui = document.getElementById('drivePilotSettings');
