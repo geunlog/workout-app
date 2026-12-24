@@ -7,7 +7,7 @@ const GeunLogDrive = (() => {
   const notesKey = 'geunlog-drive-measurement-notes-v1:';
   const stopKey = 'geunlog-drive-stopped-v1';
   const invalidKey = 'geunlog-drive-invalid-binding-v1';
-  const ownerConfig = /* PILOT_CONFIG */ {"inviteHash":"7c32da3080b784c96f57b1fb132567e0116eb476ca1e6bda424f39d90d5fed2a","accountHash":"e5bb838774032eac65bd5438f8cb593a5d1e1cb375109b12b0b5ded76409bb11","origin":"https://geunlog.github.io","clientId":"124162939316-2gk5s92dq7ga18urqsrmpepo93psj5fn.apps.googleusercontent.com","legacyFileHash":"1f7006a90b5ab6e56c5a3da6a3bac373145d1d44c5d6064e2d522774d0651b68","enrollmentHash":null};
+  const ownerConfig = /* PILOT_CONFIG */ {"inviteHash":"7c32da3080b784c96f57b1fb132567e0116eb476ca1e6bda424f39d90d5fed2a","accountHash":"e5bb838774032eac65bd5438f8cb593a5d1e1cb375109b12b0b5ded76409bb11","origin":"https://geunlog.github.io","clientId":"124162939316-2gk5s92dq7ga18urqsrmpepo93psj5fn.apps.googleusercontent.com","ownerFileHash":"3b807172be9c4a87d36dc49d80b0acf6fbc7d0c62d7dc50016793944af3feb17"};
   const fields = 'id,name,mimeType,ownedByMe,owners(permissionId),parents,driveId,trashed,shared,capabilities(canEdit),appProperties,sha256Checksum,version';
   const codes = {
     off: '꺼짐', consent: '전송 동의 필요', auth: '재인증 필요', ready: '변경사항 대기',
@@ -47,12 +47,10 @@ const GeunLogDrive = (() => {
     const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
     return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
   }
-  // The owner enrollment value binds the Google permission ID, exact file ID and
-  // private app binding UUID. No raw identifier or account address is published.
-  const enrollmentDigest = (accountId, fileId, bindingId) =>
-    digest(JSON.stringify(['geunlog-owner-enrollment-v1', accountId, fileId, bindingId]));
-  const legacyFileDigest = (permit, fileId) =>
-    digest(JSON.stringify(['geunlog-reconnect-file-v1', permit, fileId]));
+  // Google-authenticated permission ID + exact existing file ID, not email,
+  // path, or filename. The app-private binding UUID is verified by inspect().
+  const ownerFileDigest = (accountId, fileId) =>
+    digest(JSON.stringify(['geunlog-owner-file-v1', accountId, fileId]));
   const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   function strongValidator(value) {
     return typeof value === 'string' && /^"[\x21\x23-\x7e\x80-\xff]+"$/.test(value);
@@ -143,7 +141,7 @@ const GeunLogDrive = (() => {
     };
   }
 
-  function controller({storage, locks, drive, identity, verifyAccount, ownerPermit, ownerMode = Boolean(ownerPermit), existingOnly = false, verifyTarget, enrollment, profile, snapshot, sourceStamp, online,
+  function controller({storage, locks, drive, identity, verifyAccount, ownerPermit, ownerMode = Boolean(ownerPermit), existingOnly = false, verifyFile, enrollment, profile, snapshot, sourceStamp, online,
       render = () => {}, clock = Date.now, uuid = () => crypto.randomUUID()}) {
     let token, selected, operation, beforeMediaAttempt, timer, failures = 0, stopped = false, terminal = false, authorizing = false;
     const read = () => {
@@ -234,9 +232,12 @@ const GeunLogDrive = (() => {
     }
     function guard(binding, session) {
       const active = profile();
-      if (stopped || session !== token || read()?.epoch !== binding.epoch || halted(binding) || invalid(binding) ||
+      const live = read();
+      if (stopped || session !== token || live?.epoch !== binding.epoch || (existingOnly &&
+          (live?.fileId !== binding.fileId || live?.id !== binding.id)) || halted(binding) || invalid(binding) ||
           session.epoch !== binding.epoch || session.account.id !== binding.accountId || active.name !== binding.plan ||
-          active.list !== binding.planList) fail('binding');
+          active.list !== binding.planList || (existingOnly &&
+            (session.verifiedFileId !== binding.fileId || session.verifiedBindingId !== binding.id))) fail('binding');
       if (!currentToken()) fail('auth');
       if (!online()) fail('offline');
     }
@@ -285,23 +286,28 @@ const GeunLogDrive = (() => {
                 active.name !== intent.name || active.list !== intent.list) fail('binding');
             if (!online()) fail('offline');
           };
+          let fileId = binding?.fileId;
           if (!binding) {
             const candidates = await drive.existingAnalysis(access.value, attempt.signal);
             checkTransfer();
             if (candidates.length !== 1 || typeof candidates[0] !== 'string' || !candidates[0]) fail('remote');
-            const fileId = candidates[0];
-            const remote = await inspect({fileId, accountId: account.id}, token, attempt.signal, checkTransfer);
-            if (!remote || !isHash(remote.body.sha256Checksum)) fail('remote');
-            if (!verifyTarget || !await verifyTarget(account, remote.body)) fail('binding');
-            checkTransfer();
-            transfer = {id: remote.body.appProperties.geunlogBinding, fileId, ready: true,
+            fileId = candidates[0];
+          }
+          // Block a foreign account or same-name replacement before reading its file.
+          if (!verifyFile || !await verifyFile(account, fileId)) fail('binding');
+          checkTransfer();
+          const remote = await inspect(binding || {fileId, accountId: account.id}, token, attempt.signal, checkTransfer);
+          if (!remote || !isHash(remote.body.sha256Checksum)) fail('remote');
+          checkTransfer();
+          // The UUID is private to this Google OAuth application; retain its exact
+          // value from discovery in every later inspection and conditional write.
+          token.verifiedFileId = fileId;
+          token.verifiedBindingId = remote.body.appProperties.geunlogBinding;
+          token.verifiedPriorEpoch = binding?.epoch ?? null;
+          if (!binding) {
+            transfer = {id: token.verifiedBindingId, fileId, ready: true,
               parent: remote.body.parents[0], remoteVersion: remote.body.version, checksum: remote.body.sha256Checksum,
               etag: remote.etag};
-          } else if (enrollment) {
-            // An auto-enrolled client must also prove the existing target after each authentication.
-            const remote = await inspect(binding, token, attempt.signal, checkTransfer);
-            if (!remote || !verifyTarget || !await verifyTarget(account, remote.body)) fail('binding');
-            checkTransfer();
           }
         }
         if (ownerMode && binding && !halted(binding) &&
@@ -336,6 +342,9 @@ const GeunLogDrive = (() => {
                 old.planList !== intent.planList))) fail('binding');
           // A lifecycle revocation never rebinds retained file IDs to a replacement plan.
           if (old && (invalid(old) || intent.transfer)) fail('binding');
+          if (existingOnly && ((old?.epoch ?? null) !== session.verifiedPriorEpoch ||
+              (old ?? intent.transfer)?.fileId !== session.verifiedFileId ||
+              (old ?? intent.transfer)?.id !== session.verifiedBindingId)) fail('binding');
           const epoch = uuid();
           save({...old, ...intent.transfer, ...(ownerPermit ? {ownerPermit} : {}),
             ...(enrollment ? {enrollment} : {}), version: 1,
@@ -671,40 +680,24 @@ const GeunLogDrive = (() => {
       }
     };
   }
-  function production(setup) {
-    if (globalThis.location?.origin !== ownerConfig.origin || location.pathname !== '/workout-app/') return null;
-    const invite = /^#drive-sync=([a-f0-9]{48})$/.exec(location.hash);
-    if (invite) history.replaceState(history.state, '', location.pathname + location.search);
-    let permit = invite?.[1], binding;
+  function production() {
+    if (globalThis.location?.origin !== ownerConfig.origin || location.pathname !== '/workout-app/' ||
+        !isHash(ownerConfig.ownerFileHash)) return null;
+    // Old private URLs are no longer an authentication input.
+    if (/^#drive-sync=/.test(location.hash)) history.replaceState(history.state, '', location.pathname + location.search);
+    let binding;
     try { binding = JSON.parse(localStorage.getItem(key)); } catch { return null; }
-    // Legacy clients keep the very same binding, epoch and note consent.
-    // An explicit fallback link cannot replace a saved approved connection.
-    if (binding?.ownerPermit) permit = binding.ownerPermit;
-    else if (setup && !binding) {
-      let link;
-      try { link = new URL(setup.invite); } catch { return null; }
-      if (link.origin !== ownerConfig.origin || link.pathname !== location.pathname || link.username || link.password) return null;
-      permit = /^#drive-sync=([a-f0-9]{48})$/.exec(link.hash)?.[1];
-      if (!permit) return null;
-    }
-    const autoAvailable = isHash(ownerConfig.enrollmentHash);
-    if (!permit && !autoAvailable) return null;
-    if (permit && !/^[a-f0-9]{48}$/.test(permit)) return null;
-    if (binding && !binding.ownerPermit && binding.enrollment !== 'owner-v1') return null;
+    const permit = binding?.ownerPermit;
+    if (binding && !permit && binding.enrollment !== 'owner-v1') return null;
+    if (permit && (typeof permit !== 'string' || !/^[a-f0-9]{48}$/.test(permit))) return null;
     return (async () => {
       if (permit && await digest(permit) !== ownerConfig.inviteHash) return null;
-      if (!permit && !autoAvailable) return null;
-      // No fallback by file name alone, even when a valid invite is supplied.
-      if (permit && !binding && !autoAvailable && !isHash(ownerConfig.legacyFileHash)) return null;
       let loader;
       return {drive: api(fetch.bind(globalThis)), identity: googleIdentity(ownerConfig.clientId),
         ownerPermit: permit, ownerMode: true, existingOnly: true,
         enrollment: permit ? undefined : 'owner-v1',
-        verifyAccount: permit ? async account => await digest(permit + ':' + account.label.trim().toLowerCase()) === ownerConfig.accountHash : undefined,
-        verifyTarget: async (account, file) => {
-          if (autoAvailable) return await enrollmentDigest(account.id, file.id, file.appProperties?.geunlogBinding) === ownerConfig.enrollmentHash;
-          return Boolean(permit && await legacyFileDigest(permit, file.id) === ownerConfig.legacyFileHash);
-        },
+        verifyFile: async (account, fileId) =>
+          await ownerFileDigest(account.id, fileId) === ownerConfig.ownerFileHash,
         prepare() {
           loader ||= new Promise((resolve, reject) => {
             const script = document.createElement('script');

@@ -22,7 +22,7 @@ const notesRaw = fs.readFileSync('tests/v192-drive-notes-delta.json');
 assert.equal(crypto.createHash('sha256').update(notesRaw).digest('hex'), '7fdfff4451bcb137b8aef9f40d1abcae13f7e127007c994b287ec8c132499013');
 const notesChanges = JSON.parse(notesRaw);
 const simplifyRaw = fs.readFileSync('tests/v193-drive-simplify-delta.json');
-assert.equal(crypto.createHash('sha256').update(simplifyRaw).digest('hex'), '861a27e4dac24cb752dc6870d4c0a893276b2eb95054546f88ac932028071c2d');
+assert.equal(crypto.createHash('sha256').update(simplifyRaw).digest('hex'), '93a3ca635b029c87b2d5a66ab30d2f187951b1ce0e6c771c108210b7eb0a6c00');
 const simplifyChanges = JSON.parse(simplifyRaw);
 function read(file) {
   let source = fs.readFileSync(file, 'utf8');

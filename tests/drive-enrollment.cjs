@@ -6,8 +6,7 @@ const sha=value=>createHash('sha256').update(value).digest('hex');
 const permit='ab'.repeat(24), owner='fixture-owner', file='fixture-analysis-file', binding='9eb81909-3b69-49b3-9d77-8a1ce4022c1f';
 const origin='https://fixture.invalid', path='/workout-app/', label='fixture@example.test';
 const config={origin,clientId:'fixture',inviteHash:sha(permit),accountHash:sha(permit+':'+label),
-  legacyFileHash:sha(JSON.stringify(['geunlog-reconnect-file-v1',permit,file])),
-  enrollmentHash:sha(JSON.stringify(['geunlog-owner-enrollment-v1',owner,file,binding]))};
+  ownerFileHash:sha(JSON.stringify(['geunlog-owner-file-v1',owner,file]))};
 const text=fs.readFileSync('drive-sync.js','utf8');
 const key='geunlog-drive-binding-v1';
 function fixture({auto=true, invite=false, account=owner, id=file, uuid=binding, files, acl, changedEmail=false, prior, corrupt=false}={}){
@@ -40,11 +39,11 @@ function fixture({auto=true, invite=false, account=owner, id=file, uuid=binding,
   const env={crypto:webcrypto, TextEncoder, URL, URLSearchParams, AbortController, Response,
     location:{origin,pathname:path,hash:invite?'#drive-sync='+permit:'',search:''},history:{replaceState(){}},
     localStorage:storage, fetch:transport, setTimeout,clearTimeout, console, module:{exports:{}}};
-  const patched=text.replace(/\/\* PILOT_CONFIG \*\/ \{[^}]+\}/,'/* PILOT_CONFIG */ '+JSON.stringify({...config,enrollmentHash:auto?config.enrollmentHash:null}));
+  const patched=text.replace(/\/\* PILOT_CONFIG \*\/ \{[^}]+\}/,'/* PILOT_CONFIG */ '+JSON.stringify({...config,ownerFileHash:auto?config.ownerFileHash:null}));
   vm.runInNewContext(patched,env);
   const Drive=env.module.exports;
-  const start=async setup=>{
-    const integration=await Drive.production(setup);
+  const start=async()=>{
+    const integration=await Drive.production();
     if(!integration)return null;
     const ctx={...integration,storage,locks:{request:(_,fn)=>fn()},
       identity:async()=>({value:'synthetic',expires:Date.now()+60000}),
@@ -63,26 +62,26 @@ const writes=f=>f.calls.filter(c=>/^(POST|PUT|PATCH) /.test(c));
 (async()=>{
   // Gate cannot bootstrap from path or file name. It never loads GIS or reads metadata on init.
   const disabled=fixture({auto:false});assert.equal(await disabled.start(),null);assert.deepEqual(disabled.calls,[]);
-  const setup={invite:origin+path+'#drive-sync='+permit};
-  for(const opts of [{},{auto:false,invite:true},{auto:false}]){
-    const f=fixture(opts),c=await f.start(!opts.auto&&!opts.invite&&opts.auto===false?setup:undefined);
+  assert.equal(await fixture({auto:false,invite:true}).start(),null);
+  for(const opts of [{},{invite:true},{changedEmail:true},{uuid:'fa781909-3b69-49b3-9d77-8a1ce4022c1f'}]){
+    const f=fixture(opts),c=await f.start();
     assert(c);assert.deepEqual(f.calls,[]);await c.authorize();
     assert.equal(f.state.code,'consent');assert(!f.data.has(key));assert.deepEqual(writes(f),[]);
     await c.confirm();await c.sync();assert.equal(f.state.code,'done');
     assert.equal(writes(f).length,1);const b=JSON.parse(f.data.get(key));assert.equal(b.fileId,file);
     assert.equal(b.ready,true);assert(!f.data.has('geunlog-drive-measurement-notes-v1:'+file));
-    if(opts.auto!==false)assert.equal(b.enrollment,'owner-v1');
+    assert.equal(b.enrollment,'owner-v1');assert.equal(b.id,opts.uuid??binding);assert(!Object.hasOwn(b,'ownerPermit'));
     assert.equal(f.version,8);c.disconnect();
   }
-  for(const opts of [{account:'wrong-owner'},{id:'wrong-file'},{uuid:'fa781909-3b69-49b3-9d77-8a1ce4022c1f'},
+  for(const opts of [{account:'wrong-owner'},{id:'wrong-file'},{uuid:'invalid-app-binding'},{uuid:null},
     {files:{files:[]}},{files:{files:[{id:file},{id:'other'}]}},{files:{files:[{id:file}],nextPageToken:'more'}},
     {files:{files:[{id:file}],incompleteSearch:true}},{acl:[{id:owner,type:'user',role:'owner'},{id:'other',type:'user',role:'reader'}]},
-    {auto:false,invite:true,id:'wrong-file'},{auto:false,invite:true,changedEmail:true}]){
+    {invite:true,id:'wrong-file'},{invite:true,account:'wrong-owner'}]){
     const f=fixture(opts),c=await f.start(),before=f.checksum;
     await c.authorize();assert(['remote','binding'].includes(f.state.code));await c.confirm();await c.sync();
     assert.deepEqual(writes(f),[]);assert(!f.data.has(key));assert.equal(f.checksum,before);assert.equal(f.version,7);c.disconnect();
   }
   const empty=fixture({corrupt:true}),c=await empty.start();await c.authorize();await c.confirm();
   assert.equal(empty.state.code,'empty');assert.deepEqual(writes(empty),[]);assert(!empty.data.has(key));c.disconnect();
-  console.log('PASS actual production controller: synthetic auto enrollment tuple, legacy exact-file fallback, no requests on init, consent, no reserve/create, wrong account/file/app UUID, ACL/list completeness and empty protection');
+  console.log('PASS actual production controller: pinned owner/file and runtime app UUID, obsolete invites do not grant access, no requests on init, consent, no reserve/create, wrong account/file/app UUID, ACL/list completeness and empty protection');
 })().catch(error=>{console.error(error);process.exitCode=1;});
